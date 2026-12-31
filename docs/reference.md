@@ -645,19 +645,25 @@ a model turn.
   per-check status, duration and log path plus the total. `npm run typecheck` and `npm run lint`
   cover `web/`, and `npm run check` includes the frontend unit tests.
 - **Check reuse, slots and timing refresh.** Documented full scripts (`npm run check`, `npm test`,
-  `npm run typecheck`, `npm run lint`) and the orchestrator consult and record a repo-local,
-  content-keyed green-result cache in test tooling (`scripts/check-cache.ts`). Facets are `typecheck`,
-  `lint`, `test-plugin`, `test-contract`, `test-rest`, `test-web` and `test-e2e-web`; a green
-  `npm test` satisfies all three Node shards and all three shards satisfy a later `npm test`. The key is
-  the content fingerprint of tracked and untracked non-ignored files plus facet/scope/flags. Only green
-  results of runs that did not modify the tree are stored (atomic writes, bounded entries, TTL, metadata
-  and a short output tail in a user-private uid-scoped OS temp root per checkout, 0700 directories and
-  0600 files, never in the tracked tree or `node_modules`); red/timed-out runs, symlinked, foreign-owned,
-  oversized, corrupt, missing or unwritable entries are misses, and coverage runs (`DEV_ROVER_COVERAGE=1`
-  or a coverage flag) always execute. `test:web` always produces coverage, so its cached green result is
-  reused only when `coverage/web/lcov.info` still exists and a deleted artifact forces a real run. Reuse
-  prints an explicit reused/`REUSE` line; the temp reaper and `npm run test:clean` never remove the shared
-  cache or slot folders. `DEV_ROVER_CACHE_DIR` isolates the cache root.
+  `npm run typecheck`, `npm run lint`) and the orchestrator consult and record a repo-local green-result
+  cache in test tooling (`scripts/check-cache.ts` and `scripts/check-inputs.ts`). Facets are `typecheck`,
+  `lint`, `test-plugin`, `test-contract`, `test-rest`, `test-web` and `test-e2e-web`; a green `npm test`
+  satisfies all three Node shards and all three shards satisfy a later `npm test`. The key is a verified
+  task identity: task, canonical command, transitive source closure (typecheck code files, linted files,
+  selected Node/web/E2E tests with imports, assets, literal references and shared dynamic surfaces),
+  configuration, Node/tool versions, lock inputs and an allow-listed declared environment. Only SHA-256
+  digests are stored, never raw environment values or secrets; unrelated edits keep a hit while dependency,
+  configuration, toolchain, lock or declared-environment changes invalidate it. Selector fallback
+  (`shared`, `uncertain`, `unmapped`, `missing-base`) or an incomplete closure scopes the identity to the
+  whole checkout content for full invalidation on uncertainty. Only green results of runs that did not
+  modify the tree are stored (atomic writes, bounded entries, TTL, metadata and a short output tail in a
+  user-private uid-scoped OS temp root per checkout, 0700 directories and 0600 files, never in the tracked
+  tree or `node_modules`); failed, cancelled, timed-out, incomplete or tree-modifying runs, old-format,
+  symlinked, foreign-owned, oversized, corrupt, missing or unwritable entries are misses, and coverage runs
+  (`DEV_ROVER_COVERAGE=1` or a coverage flag) always execute. `test:web` always produces coverage, so its
+  cached green result is reused only when `coverage/web/lcov.info` still exists and a deleted artifact
+  forces a real run. Reuse prints an explicit reused/`REUSE` line; the temp reaper and `npm run test:clean`
+  never remove the shared cache or slot folders. `DEV_ROVER_CACHE_DIR` isolates the cache root.
   Concurrent checks across checkouts share a machine-wide slot pool (`scripts/slot-pool.ts`) in a
   user-private uid-scoped OS temp folder: the budget derives from available CPUs (`DEV_ROVER_SLOT_BUDGET`,
   minimum 1; override the folder with `DEV_ROVER_SLOT_DIR`), extra checks wait with a clear status line and

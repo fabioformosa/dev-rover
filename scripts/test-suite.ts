@@ -6,7 +6,8 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { ensureContainedEntry } from "../src/adapters/containment.ts"
 import { resolveExecutable } from "../src/adapters/exec.ts"
 import { reapStale } from "../test/support/temp.ts"
-import { coverageRequested, formatReuseLine, isFacet, lookupFacet, recordFacet, safeSnapshot, snapshotUnchanged, tailOf, type Facet, type TreeSnapshot } from "./check-cache.ts"
+import { coverageRequested, formatReuseLine, isFacet, safeSnapshot, snapshotUnchanged, tailOf, type Facet, type TreeSnapshot } from "./check-cache.ts"
+import { createTaskInputContext, lookupTaskFacet, recordTaskFacet, type TaskInputContext } from "./check-inputs.ts"
 import { isStrictlyWithin, resolvedPath } from "./contained-path.ts"
 import { acquireSlotSync, childSlotEnvironment } from "./slot-pool.ts"
 import { acquireSuiteLock, activeRun, isLinkedWorktree, isOrchestratorChild } from "./suite-lock.ts"
@@ -119,10 +120,12 @@ if (coverage) {
 const facet = selectFacet(process.env.DEV_ROVER_FACET)
 const cacheDisabled = coverage || coverageRequested(process.env, args)
 let snapshotBefore: TreeSnapshot | undefined
+let inputContext: TaskInputContext | undefined
 if (facet && !cacheDisabled) {
   snapshotBefore = safeSnapshot(root)
   if (snapshotBefore !== undefined) {
-    const hit = lookupFacet({ root, facet, fingerprint: snapshotBefore.content })
+    inputContext = createTaskInputContext(root, snapshotBefore)
+    const hit = inputContext === undefined ? undefined : lookupTaskFacet({ root, facet, context: inputContext, env: process.env })
     if (hit) {
       console.log(formatReuseLine(facet, hit))
       process.exit(0)
@@ -136,7 +139,10 @@ const childEnv = childSlotEnvironment(process.env, slot)
 delete childEnv.DEV_ROVER_FACET
 const sharedSeed = await prepareSharedSeed(root, testInputs)
 if (sharedSeed !== undefined) childEnv.DEV_ROVER_TEST_SEED_ROOT = sharedSeed
-if (facet && !cacheDisabled && snapshotBefore === undefined) snapshotBefore = safeSnapshot(root)
+if (facet && !cacheDisabled && (snapshotBefore === undefined || inputContext === undefined)) {
+  snapshotBefore = safeSnapshot(root)
+  if (snapshotBefore !== undefined) inputContext = createTaskInputContext(root, snapshotBefore)
+}
 const started = Date.now()
 let status: number | null
 let stdout = ""
@@ -171,9 +177,9 @@ try {
   slot.release()
 }
 const durationMs = Date.now() - started
-if (status === 0 && facet && !cacheDisabled && snapshotBefore !== undefined) {
+if (status === 0 && facet && !cacheDisabled && snapshotBefore !== undefined && inputContext !== undefined) {
   if (snapshotUnchanged(root, snapshotBefore)) {
-    recordFacet({ root, facet, fingerprint: snapshotBefore.content, durationMs, outputTail: tailOf(`${stdout}${stderr}`) })
+    recordTaskFacet({ root, facet, context: inputContext, durationMs, outputTail: tailOf(`${stdout}${stderr}`), env: process.env })
   }
 }
 process.exit(status ?? 1)

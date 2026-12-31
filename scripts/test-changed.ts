@@ -70,7 +70,7 @@ interface TestMapping {
   readonly deletedTest?: boolean
 }
 
-interface DependencyGraph {
+export interface DependencyGraph {
   readonly importers: Map<string, Set<string>>
   readonly fileText: Map<string, string>
 }
@@ -252,6 +252,17 @@ function dependencyGraph(root: string): DependencyGraph {
   const graph = { importers, fileText }
   graphCache.set(root, graph)
   return graph
+}
+
+/** Drops the cached dependency graph so a later plan or task-input closure reads the current tree. */
+export function invalidateDependencyGraphCache(root?: string): void {
+  if (root === undefined) graphCache.clear()
+  else graphCache.delete(root)
+}
+
+/** The dependency graph for `root`, read from the current tree after the last invalidation. */
+export function dependencyGraphFor(root: string): DependencyGraph {
+  return dependencyGraph(root)
 }
 
 function collectImporters(target: string, graph: DependencyGraph, root: string): Set<string> {

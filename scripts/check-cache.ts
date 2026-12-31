@@ -10,11 +10,12 @@ import { ensurePrivateDirectory, isTrustedPrivateDirectory, isTrustedPrivateFile
  * Content-keyed reuse of green repository checks.
  *
  * A documented full script (`npm run typecheck`, `npm run lint`, `npm test`, `npm run check`) and the
- * check orchestrator often run the same facet twice on an unchanged tree. This module stores only
- * green results in the OS temp folder, keyed by a content fingerprint of tracked and untracked
- * non-ignored files plus the facet/scope, and reuses them only when the fingerprint is identical.
- * Red and timed-out runs, runs that modified the tree, and coverage runs are never stored or reused.
- * Anything wrong with the cache (missing, corrupt, unwritable) is a miss, never a failed check.
+ * check orchestrator often run the same facet twice. This module stores only green results in the OS
+ * temp folder, keyed by a verified identity of the task: its command, scoped input files (or the
+ * whole checkout when the scoped closure is uncertain), configuration, toolchain, lock inputs and
+ * declared environment. Red, cancelled, timed-out and incomplete runs, runs that modified the tree
+ * and coverage runs are never stored or reused. Anything wrong with the cache (missing, corrupt,
+ * unwritable) is a miss, never a failed check.
  */
 
 export const FACETS = [
@@ -43,13 +44,35 @@ export const MAX_ENTRY_BYTES = 64 * 1024
 export const CACHE_DIR_ENV = "DEV_ROVER_CACHE_DIR"
 export const CACHE_FLAGS_ENV = "DEV_ROVER_CACHE_FLAGS"
 
+export type CacheScope = "task" | "repository"
+
+/**
+ * The verified identity of a green task result. Only digests of inputs, configuration, toolchain,
+ * lock inputs and declared environment are stored: raw environment values and secrets never reach
+ * the cache entry.
+ */
+export interface CacheIdentity {
+  readonly task: string
+  readonly command: string
+  readonly scope: CacheScope
+  /** SHA-256 of the relevant transitive source inputs, or of the checkout when scope is repository. */
+  readonly inputs: string
+  /** SHA-256 of the task configuration files (tool configuration, manifests, runner scripts). */
+  readonly configuration: string
+  /** SHA-256 of the Node runtime and resolved tool versions. */
+  readonly toolchain: string
+  /** SHA-256 of the lock files that pin the toolchain. */
+  readonly locks: string
+  /** SHA-256 of the allow-listed environment values; the values themselves are never stored. */
+  readonly environment: string
+}
+
 export interface CheckCacheEntry {
-  readonly version: 1
+  readonly version: 2
   readonly key: string
   readonly facet: Facet
-  readonly fingerprint: string
-  readonly scope: string
-  readonly flags: string
+  readonly identity: CacheIdentity
+  readonly outcome: "passed"
   readonly createdAt: string
   readonly durationMs: number
   readonly outputTail: string
@@ -70,11 +93,9 @@ export interface CacheWriteFs {
 export interface RecordFacetOptions {
   root: string
   facet: Facet
-  fingerprint: string
+  identity: CacheIdentity
   durationMs: number
   outputTail?: string
-  scope?: string
-  flags?: string
   env?: NodeJS.ProcessEnv
   now?: number
   fs?: CacheWriteFs
@@ -85,9 +106,7 @@ export interface RecordFacetOptions {
 export interface LookupFacetOptions {
   root: string
   facet: Facet
-  fingerprint: string
-  scope?: string
-  flags?: string
+  identity: CacheIdentity
   env?: NodeJS.ProcessEnv
   now?: number
   /** Override for tests: expected owner uid of the private cache directory. */
@@ -95,6 +114,7 @@ export interface LookupFacetOptions {
 }
 
 const MAX_FINGERPRINT_ATTEMPTS = 2
+const HASH_PATTERN = /^[0-9a-f]{64}$/
 
 /**
  * The user-private root folder holding one cache directory per checkout; overrideable for isolated
@@ -136,13 +156,14 @@ export function isFacet(value: string | undefined): value is Facet {
 }
 
 export interface TreeSnapshot {
-  /** Content fingerprint: the cache key component. */
+  /** Content fingerprint: the cache key component for repository-scoped entries. */
   readonly content: string
   /** Content plus modification times: detects a run that rewrote a file without changing its bytes. */
   readonly modified: string
 }
 
-function trackedFileList(root: string, gitExecutable: string): string[] | undefined {
+/** Tracked and untracked non-ignored files of the checkout, `/`-separated and sorted. */
+export function listWorkingFiles(root: string, gitExecutable = resolveExecutable("git")): string[] | undefined {
   let output: string
   try {
     output = execFileSync(gitExecutable, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
@@ -154,12 +175,12 @@ function trackedFileList(root: string, gitExecutable: string): string[] | undefi
   } catch {
     return undefined
   }
-  return [...new Set(output.split("\0").filter(Boolean))].sort((left, right) => left.localeCompare(right))
+  return [...new Set(output.split("\0").filter(Boolean).map((file) => file.replaceAll("\\", "/")))].sort((left, right) => left.localeCompare(right))
 }
 
 /** A snapshot of every tracked and untracked non-ignored file in the checkout. */
 export function snapshotTree(root: string, gitExecutable = resolveExecutable("git")): TreeSnapshot | undefined {
-  const files = trackedFileList(root, gitExecutable)
+  const files = listWorkingFiles(root, gitExecutable)
   if (files === undefined) return undefined
   const content = createHash("sha256")
   const modified = createHash("sha256")
@@ -195,8 +216,45 @@ export function fingerprintTree(root: string, gitExecutable = resolveExecutable(
   return snapshotTree(root, gitExecutable)?.content
 }
 
-export function cacheKey(fingerprint: string, facet: Facet, scope = "repository", flags = ""): string {
-  return createHash("sha256").update(JSON.stringify({ version: 1, fingerprint, facet, scope, flags })).digest("hex")
+function canonicalIdentity(identity: CacheIdentity): CacheIdentity {
+  return {
+    task: identity.task,
+    command: identity.command,
+    scope: identity.scope,
+    inputs: identity.inputs,
+    configuration: identity.configuration,
+    toolchain: identity.toolchain,
+    locks: identity.locks,
+    environment: identity.environment,
+  }
+}
+
+function isStoredIdentity(value: unknown): value is CacheIdentity {
+  if (typeof value !== "object" || value === null) return false
+  const candidate = value as Partial<CacheIdentity>
+  if (candidate.scope !== "task" && candidate.scope !== "repository") return false
+  if (typeof candidate.task !== "string" || candidate.task.length === 0) return false
+  if (typeof candidate.command !== "string" || candidate.command.length === 0) return false
+  for (const field of ["inputs", "configuration", "toolchain", "locks", "environment"] as const) {
+    if (typeof candidate[field] !== "string" || !HASH_PATTERN.test(candidate[field])) return false
+  }
+  return true
+}
+
+function identityMatches(value: unknown, expected: CacheIdentity): value is CacheIdentity {
+  if (!isStoredIdentity(value)) return false
+  return value.task === expected.task &&
+    value.command === expected.command &&
+    value.scope === expected.scope &&
+    value.inputs === expected.inputs &&
+    value.configuration === expected.configuration &&
+    value.toolchain === expected.toolchain &&
+    value.locks === expected.locks &&
+    value.environment === expected.environment
+}
+
+export function cacheKey(identity: CacheIdentity, facet: Facet): string {
+  return createHash("sha256").update(JSON.stringify({ version: 2, facet, identity: canonicalIdentity(identity) })).digest("hex")
 }
 
 export function cacheFlags(env: NodeJS.ProcessEnv = process.env): string {
@@ -216,13 +274,10 @@ function trustedCacheDirectory(root: string, env: NodeJS.ProcessEnv, expectedUid
 }
 
 function expectedEntry(
-  root: string,
   facet: Facet,
-  fingerprint: string,
-  scope: string,
-  flags: string,
-): { key: string; facet: Facet; fingerprint: string; scope: string; flags: string } {
-  return { key: cacheKey(fingerprint, facet, scope, flags), facet, fingerprint, scope, flags }
+  identity: CacheIdentity,
+): { key: string; facet: Facet; identity: CacheIdentity } {
+  return { key: cacheKey(identity, facet), facet, identity: canonicalIdentity(identity) }
 }
 
 function parseEntry(
@@ -240,11 +295,11 @@ function parseEntry(
   }
   if (typeof parsed !== "object" || parsed === null) return undefined
   const candidate = parsed as Partial<CheckCacheEntry>
-  if (candidate.version !== 1) return undefined
-  if (candidate.key !== expected.key || candidate.fingerprint !== expected.fingerprint) return undefined
+  if (candidate.version !== 2) return undefined
+  if (candidate.outcome !== "passed") return undefined
+  if (candidate.key !== expected.key) return undefined
   if (candidate.facet !== expected.facet || !isFacet(candidate.facet)) return undefined
-  if (candidate.scope !== expected.scope) return undefined
-  if (candidate.flags !== expected.flags) return undefined
+  if (!identityMatches(candidate.identity, expected.identity)) return undefined
   if (typeof candidate.createdAt !== "string" || !Number.isFinite(Date.parse(candidate.createdAt))) return undefined
   if (typeof candidate.durationMs !== "number" || !Number.isFinite(candidate.durationMs) || candidate.durationMs < 0) return undefined
   if (typeof candidate.outputTail !== "string" || candidate.outputTail.length > OUTPUT_TAIL_LIMIT) return undefined
@@ -258,14 +313,12 @@ function parseEntry(
 function readEntry(
   root: string,
   facet: Facet,
-  fingerprint: string,
-  scope: string,
-  flags: string,
+  identity: CacheIdentity,
   env: NodeJS.ProcessEnv,
   now: number,
   expectedUid?: number | null,
 ): CheckCacheEntry | undefined {
-  const expected = expectedEntry(root, facet, fingerprint, scope, flags)
+  const expected = expectedEntry(facet, identity)
   const directory = trustedCacheDirectory(root, env, expectedUid)
   if (directory === undefined) return undefined
   const file = path.join(directory, `${expected.key}.json`)
@@ -285,50 +338,15 @@ function readEntry(
   }
 }
 
-/**
- * Finds a green entry satisfying the facet. A shard facet is also satisfied by a full Node suite
- * entry; the full Node suite is satisfied by all three shard entries. Corrupt or missing entries miss.
- */
+/** Finds a green entry whose verified identity exactly matches the requested facet and identity. */
 export function lookupFacet(options: LookupFacetOptions): CheckCacheHit | undefined {
   const env = options.env ?? process.env
   const now = options.now ?? Date.now()
-  const scope = options.scope ?? "repository"
-  const flags = options.flags ?? cacheFlags(env)
   const expectedUid = options.expectedUid
   try {
-    if (options.facet === NODE_ALL_FACET) {
-      const all = readEntry(options.root, NODE_ALL_FACET, options.fingerprint, scope, flags, env, now, expectedUid)
-      if (all) return { entry: all, satisfiedBy: NODE_ALL_FACET }
-      const shards = NODE_SHARD_FACETS.map((facet) => readEntry(options.root, facet, options.fingerprint, scope, flags, env, now, expectedUid))
-      if (shards.every((entry) => entry !== undefined) && hasRequiredCoverageArtifact(options.root, NODE_ALL_FACET)) {
-        const entries = shards as CheckCacheEntry[]
-        const durationMs = entries.reduce((sum, entry) => sum + entry.durationMs, 0)
-        const createdAt = entries.map((entry) => entry.createdAt).sort((left, right) => left.localeCompare(right))[0]!
-        return {
-          entry: {
-            version: 1,
-            key: cacheKey(options.fingerprint, NODE_ALL_FACET, scope, flags),
-            facet: NODE_ALL_FACET,
-            fingerprint: options.fingerprint,
-            scope,
-            flags,
-            createdAt,
-            durationMs,
-            outputTail: entries.map((entry) => entry.outputTail).join("\n").slice(-OUTPUT_TAIL_LIMIT),
-          },
-          satisfiedBy: NODE_ALL_FACET,
-        }
-      }
-      return undefined
-    }
     if (!hasRequiredCoverageArtifact(options.root, options.facet)) return undefined
-    const direct = readEntry(options.root, options.facet, options.fingerprint, scope, flags, env, now, expectedUid)
-    if (direct) return { entry: direct, satisfiedBy: options.facet }
-    if ((NODE_SHARD_FACETS as readonly string[]).includes(options.facet)) {
-      const all = readEntry(options.root, NODE_ALL_FACET, options.fingerprint, scope, flags, env, now, expectedUid)
-      if (all) return { entry: all, satisfiedBy: NODE_ALL_FACET }
-    }
-    return undefined
+    const entry = readEntry(options.root, options.facet, options.identity, env, now, expectedUid)
+    return entry === undefined ? undefined : { entry, satisfiedBy: options.facet }
   } catch {
     return undefined
   }
@@ -352,17 +370,16 @@ export function readOutputTail(file: string): string {
 export function recordFacet(options: RecordFacetOptions): boolean {
   const env = options.env ?? process.env
   const now = options.now ?? Date.now()
-  const scope = options.scope ?? "repository"
-  const flags = options.flags ?? cacheFlags(env)
   const expectedUid = options.expectedUid
-  const key = cacheKey(options.fingerprint, options.facet, scope, flags)
+  const identity = canonicalIdentity(options.identity)
+  if (!isStoredIdentity(identity)) return false
+  const key = cacheKey(identity, options.facet)
   const entry: CheckCacheEntry = {
-    version: 1,
+    version: 2,
     key,
     facet: options.facet,
-    fingerprint: options.fingerprint,
-    scope,
-    flags,
+    identity,
+    outcome: "passed",
     createdAt: new Date(now).toISOString(),
     durationMs: Math.max(0, Math.round(options.durationMs)),
     outputTail: tailOf(options.outputTail),
@@ -402,18 +419,18 @@ export function prune(directory: string, now = Date.now(), options: { expectedUi
     // Within the bound there is nothing to trim: expiry is enforced when an entry is read, and the
     // directory is only scanned when a new entry would exceed MAX_CACHE_ENTRIES.
     if (names.length <= MAX_CACHE_ENTRIES) return
-    const entries: Array<{ file: string; createdAt: number; valid: boolean }> = []
+    const entries: Array<{ file: string; createdAt: number }> = []
     for (const name of names) {
       const file = path.join(directory, name)
       if (!isTrustedPrivateFile(file, { maxBytes: MAX_ENTRY_BYTES, expectedUid: options.expectedUid })) continue
       try {
         const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<CheckCacheEntry>
         const createdAt = typeof parsed.createdAt === "string" ? Date.parse(parsed.createdAt) : Number.NaN
-        if (!Number.isFinite(createdAt) || now - createdAt > CACHE_TTL_MS) {
+        if (parsed.version !== 2 || parsed.outcome !== "passed" || !isStoredIdentity(parsed.identity) || !Number.isFinite(createdAt) || now - createdAt > CACHE_TTL_MS) {
           removeQuietly(file)
           continue
         }
-        entries.push({ file, createdAt, valid: parsed.version === 1 })
+        entries.push({ file, createdAt })
       } catch {
         removeQuietly(file)
       }
@@ -444,7 +461,7 @@ export function coverageRequested(env: NodeJS.ProcessEnv = process.env, args: re
 
 export function formatReuseLine(facet: Facet, hit: CheckCacheHit): string {
   const entry = hit.entry
-  return `reused ${facet}: green result from ${entry.createdAt} (${Math.round(entry.durationMs)}ms recorded, satisfied by ${hit.satisfiedBy})`
+  return `reused ${facet}: green result from ${entry.createdAt} (${Math.round(entry.durationMs)}ms recorded, satisfied by ${hit.satisfiedBy}, ${entry.identity.scope} scope)`
 }
 
 export function safeFingerprint(root: string): string | undefined {

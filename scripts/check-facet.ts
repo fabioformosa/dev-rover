@@ -3,7 +3,8 @@ import { existsSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { ensureContainedEntry } from "../src/adapters/containment.ts"
-import { cacheFlags, coverageRequested, formatReuseLine, lookupFacet, recordFacet, safeSnapshot, snapshotUnchanged, tailOf, type CheckCacheHit, type TreeSnapshot } from "./check-cache.ts"
+import { coverageRequested, formatReuseLine, safeSnapshot, snapshotUnchanged, tailOf } from "./check-cache.ts"
+import { createTaskInputContext, lookupTaskFacet, recordTaskFacet, type TaskInputContext } from "./check-inputs.ts"
 import { acquireSlotSync, childSlotEnvironment, type AcquiredSlot } from "./slot-pool.ts"
 
 /**
@@ -54,15 +55,6 @@ export interface RunFacetResult {
 
 export function isScriptFacet(value: string | undefined): value is ScriptFacet {
   return value !== undefined && Object.hasOwn(FACET_COMMANDS, value)
-}
-
-function facetFlags(env: NodeJS.ProcessEnv, args: readonly string[]): string {
-  const base = cacheFlags(env)
-  return args.length === 0 ? base : `${base}\0args:${JSON.stringify(args)}`
-}
-
-function cachedHit(facet: ScriptFacet, root: string, env: NodeJS.ProcessEnv, snapshot: TreeSnapshot, flags: string): CheckCacheHit | undefined {
-  return lookupFacet({ root, facet, fingerprint: snapshot.content, flags, env })
 }
 
 function facetEnvironment(env: NodeJS.ProcessEnv, root: string, slot: AcquiredSlot): NodeJS.ProcessEnv {
@@ -135,17 +127,20 @@ export function runFacet(facet: ScriptFacet, options: RunFacetOptions = {}): Run
   const args = options.args ?? []
   const started = Date.now()
   const coverage = coverageRequested(env, args)
-  const flags = facetFlags(env, args)
   let snapshot = coverage ? undefined : safeSnapshot(root)
-  if (snapshot !== undefined) {
-    const hit = cachedHit(facet, root, env, snapshot, flags)
+  let context: TaskInputContext | undefined = snapshot !== undefined ? createTaskInputContext(root, snapshot) : undefined
+  if (context !== undefined) {
+    const hit = lookupTaskFacet({ root, facet, context, args, env })
     if (hit) {
       log(formatReuseLine(facet, hit))
       return { status: 0, reused: true, durationMs: Date.now() - started }
     }
   }
   const slot = acquireSlotSync({ root, checkId: facet, env, log })
-  snapshot ??= coverage ? undefined : safeSnapshot(root)
+  if (!coverage && snapshot === undefined) {
+    snapshot = safeSnapshot(root)
+    if (snapshot !== undefined) context = createTaskInputContext(root, snapshot)
+  }
   const runStarted = Date.now()
   let outcome: { status: number | null; output: string }
   try {
@@ -154,8 +149,8 @@ export function runFacet(facet: ScriptFacet, options: RunFacetOptions = {}): Run
     slot.release()
   }
   const durationMs = Date.now() - runStarted
-  if (outcome.status === 0 && !coverage && snapshot !== undefined && snapshotUnchanged(root, snapshot)) {
-    recordFacet({ root, facet, fingerprint: snapshot.content, durationMs, outputTail: tailOf(outcome.output), flags, env })
+  if (outcome.status === 0 && !coverage && snapshot !== undefined && context !== undefined && snapshotUnchanged(root, snapshot)) {
+    recordTaskFacet({ root, facet, context, args, durationMs, outputTail: tailOf(outcome.output), env })
   }
   return { status: outcome.status ?? 1, reused: false, durationMs }
 }
