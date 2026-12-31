@@ -50,4 +50,4 @@ The existing root `tasks/` belongs to another initiative.
 - [x] Focused tests pass, including actual process termination.
 - [x] Browser, two CLIs and detached lifetime have recorded observations.
 - [x] Unsupported/unverified cases and delivery dependencies are explicit.
-- [ ] Independent review and packaging/test-discovery isolation checked.
+- [x] Independent review and packaging/test-discovery isolation checked.
