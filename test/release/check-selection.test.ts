@@ -4,6 +4,12 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { test } from "node:test"
+import {
+  buildAffectedGatePlan,
+  REPOSITORY_CHECKS,
+  resolveGateMode,
+} from "../../scripts/check-orchestrator.ts"
+import { planChangedChecks } from "../../scripts/test-changed.ts"
 import { commitFiles, git, gitFixture } from "../support/git.ts"
 import { tempDir } from "../support/temp.ts"
 
@@ -22,6 +28,7 @@ function cleanEnv(overrides: Record<string, string> = {}): NodeJS.ProcessEnv {
     "DEV_ROVER_CACHE_DIR",
     "DEV_ROVER_FACET",
     "DEV_ROVER_COVERAGE",
+    "DEV_ROVER_CHECK_MODE",
     "NODE_TEST_CONTEXT",
   ]) delete env[key]
   for (const key of Object.keys(env)) if (key.startsWith("NODE_TEST_") || key.startsWith("NODE_CHANNEL_")) delete env[key]
@@ -104,6 +111,47 @@ test("check:selection prints a plan for files, historical refs and a missing bas
   assert.equal(missingPlan.plan.fallback, "missing-base")
   assert.equal(missingPlan.plan.nodeMode, "full")
   assert.equal(missingPlan.plan.checks.e2e.mode, "full")
+})
+
+test("affected local gate plans selected checks and reports every complete-plan check as run, partial or deferred", () => {
+  const docs = buildAffectedGatePlan(planChangedChecks(["docs/note.md", "README.md"], ROOT), ROOT, 0.2)
+  assert.equal(docs.mode, "affected")
+  assert.equal(docs.scope, "selected")
+  assert.deepEqual(docs.checks, [])
+  assert.deepEqual(docs.deferred.map((check) => check.id), REPOSITORY_CHECKS.map((check) => check.id))
+  assert.match(docs.reason, /documentation-only/)
+  assert.match(docs.deferred.find((check) => check.id === "test-e2e-web")!.reason, /no application or web input changed/)
+
+  const engine = buildAffectedGatePlan(planChangedChecks(["src/engine/verdict.ts"], ROOT), ROOT, 0.4)
+  assert.deepEqual(engine.checks.map((check) => [check.id, check.scope]), [
+    ["typecheck", "full"],
+    ["lint", "changed-files"],
+    ["test-node", "selected"],
+    ["test-e2e-web", "full"],
+  ])
+  assert.deepEqual(engine.deferred.map((check) => check.id), ["lint", "test-plugin", "test-contract", "test-rest", "test-web"])
+  assert.match(engine.checks.find((check) => check.id === "lint")!.run, /src\/engine\/verdict\.ts/)
+  assert.match(engine.checks.find((check) => check.id === "test-node")!.run, /test\/engine\/verdict\.test\.ts/)
+  assert.match(engine.checks.find((check) => check.id === "test-e2e-web")!.run, /npm run test:e2e:web/)
+  assert.match(engine.deferred.find((check) => check.id === "test-web")!.reason, /no web test selected/)
+  assert.match(engine.deferred.find((check) => check.id === "lint")!.reason, /full lint deferred/)
+
+  const shared = buildAffectedGatePlan(planChangedChecks(["src/engine/types.ts"], ROOT), ROOT)
+  assert.equal(shared.mode, "affected")
+  assert.equal(shared.scope, "complete")
+  assert.equal(shared.fallback, "shared")
+  assert.deepEqual(shared.checks.map((check) => check.id), REPOSITORY_CHECKS.map((check) => check.id))
+  assert.deepEqual(shared.deferred, [])
+  assert.match(shared.reason, /full fallback \(shared\)/)
+})
+
+test("local gate mode defaults to full and DEV_ROVER_CHECK_MODE=full is the rollback switch over --affected", () => {
+  assert.equal(resolveGateMode({}, {}), "full")
+  assert.equal(resolveGateMode({ affected: true }, {}), "affected")
+  assert.equal(resolveGateMode({ affected: true }, { DEV_ROVER_CHECK_MODE: "full" }), "full")
+  assert.equal(resolveGateMode({ full: true, affected: true }, {}), "full")
+  assert.equal(resolveGateMode({}, { DEV_ROVER_CHECK_MODE: "affected" }), "affected")
+  assert.throws(() => resolveGateMode({ affected: true }, { DEV_ROVER_CHECK_MODE: "nonsense" }), /unknown DEV_ROVER_CHECK_MODE/)
 })
 
 test("shadow selection runs every complete check and the complete result decides pass or fail", () => {

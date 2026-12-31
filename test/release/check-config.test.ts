@@ -16,14 +16,18 @@ function configNumber(text: string, key: string): number {
   return Number(match[1]!.replaceAll("_", ""))
 }
 
-test("repo.jsonc declares the check orchestrator as its repository check without stale comments", () => {
+test("repo.jsonc declares the affected check orchestrator as its repository check without stale comments", () => {
   const text = read(".dev-rover/repo.jsonc")
   const errors: ParseError[] = []
   const config = parse(text, errors) as { checks?: Array<{ id: string; run: string; timeout?: string }> }
   assert.deepEqual(errors, [])
-  assert.deepEqual(config.checks, [{ id: "checks", run: "node scripts/check-orchestrator.ts", timeout: "60m" }])
+  assert.deepEqual(config.checks, [{ id: "checks", run: "node scripts/check-orchestrator.ts --affected", timeout: "60m" }])
   const pkg = JSON.parse(read("package.json")) as { scripts: Record<string, string> }
-  assert.equal(pkg.scripts["check:parallel"], config.checks![0]!.run)
+  assert.equal(pkg.scripts["check:parallel"], "node scripts/check-orchestrator.ts")
+  assert.equal(pkg.scripts["check:full"], "node scripts/check-orchestrator.ts --full")
+  assert.equal(pkg.scripts["check:affected"], config.checks![0]!.run)
+  assert.equal(pkg.scripts["check:integration"], "node scripts/check-integration.ts")
+  assert.match(text, /DEV_ROVER_CHECK_MODE=full/)
   assert.doesNotMatch(text, /Separate checks, not one/)
   assert.doesNotMatch(text, /node scripts\/test-shard\.ts/)
   assert.doesNotMatch(text, /three Node shards/)

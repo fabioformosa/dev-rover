@@ -9,6 +9,7 @@ import { cacheDirectoryFor, fingerprintTree } from "./check-cache.ts"
 import {
   REPOSITORY_CHECKS,
   defaultConcurrency,
+  planAffectedLocalGateForFiles,
   runChecks,
   type CheckDefinition,
   type CheckResult,
@@ -17,7 +18,6 @@ import {
 } from "./check-orchestrator.ts"
 import { acquireSuiteLock, activeRun, isLinkedWorktree, SUITE_TOKEN_ENV } from "./suite-lock.ts"
 import { tryAcquireSlot, type AcquiredSlot } from "./slot-pool.ts"
-import { planChangedTests } from "./test-changed.ts"
 
 /**
  * Measures the local check baseline for representative change classes and cache / contention
@@ -40,7 +40,7 @@ export const BASELINE_SCENARIOS: readonly BaselineScenario[] = [
   { id: "web", description: "web source change (web/src/api.ts)", changedFiles: ["web/src/api.ts"] },
   { id: "engine", description: "engine source change (src/engine/verdict.ts)", changedFiles: ["src/engine/verdict.ts"] },
   { id: "adapter", description: "adapter source change (src/adapters/local-md.ts)", changedFiles: ["src/adapters/local-md.ts"] },
-  { id: "shared-types", description: "shared core change (src/engine/types.ts -> full suite fallback)", changedFiles: ["src/engine/types.ts"] },
+  { id: "shared-types", description: "shared core change (src/engine/types.ts -> complete check plan fallback)", changedFiles: ["src/engine/types.ts"] },
   { id: "docs", description: "documentation-only change (docs/design.md)", changedFiles: ["docs/design.md"] },
   { id: "full", description: "complete repository check plan (check:parallel)", changedFiles: [] },
 ]
@@ -102,39 +102,10 @@ export interface BaselineReport {
   readonly runs: readonly BaselineRun[]
 }
 
-function quoteForShell(value: string): string {
-  return `"${value.replaceAll('"', '\\"')}"`
-}
-
-/** The checks a representative change would run under check:changed, without editing the tree. */
+/** The checks a representative change would run under the affected local gate, without editing the tree. */
 export function buildScenarioChecks(scenario: BaselineScenario, root = process.cwd()): CheckDefinition[] {
   if (scenario.changedFiles.length === 0) return [...REPOSITORY_CHECKS]
-  const plan = planChangedTests(scenario.changedFiles, root)
-  const checks: CheckDefinition[] = [{ id: "typecheck", run: "npm run typecheck", timeoutMs: 10 * 60_000 }]
-  if (plan.docsOnly) return checks
-  if (plan.fallback) {
-    checks.push({
-      id: "test-node",
-      run: `node scripts/test-suite.ts ${quoteForShell("test/**/*.test.ts")}`,
-      timeoutMs: 60 * 60_000,
-    })
-    return checks
-  }
-  if (plan.nodeTests.length > 0) {
-    checks.push({
-      id: "test-node",
-      run: `node scripts/test-suite.ts ${plan.nodeTests.map(quoteForShell).join(" ")}`,
-      timeoutMs: 45 * 60_000,
-    })
-  }
-  if (plan.webTests.length > 0) {
-    checks.push({
-      id: "test-web",
-      run: `node node_modules/vitest/vitest.mjs run --config vitest.web.config.ts ${plan.webTests.map(quoteForShell).join(" ")}`,
-      timeoutMs: 10 * 60_000,
-    })
-  }
-  return checks
+  return [...planAffectedLocalGateForFiles(scenario.changedFiles, root).checks]
 }
 
 function cleanEnvironment(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {

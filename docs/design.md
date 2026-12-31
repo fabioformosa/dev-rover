@@ -2047,8 +2047,15 @@ Three things keep that table honest instead of aspirational:
   `npm run check:selection` prints the typecheck/lint/Node/web/E2E plan and
   `check-orchestrator.ts --shadow-selection` records it alongside the unchanged complete check without
   authorising a merge. The selector vs npm-workspaces/Nx trial decision and evidence are in
-  `docs/check-selection.md`: keep the existing runners and in-repo selector. It is how a commit gets the
-  tier it touches in seconds, which is what makes "every commit" true for levels 1-3.
+  `docs/check-selection.md`: keep the existing runners and in-repo selector. The repository's declared
+  check now runs the affected local gate (`check-orchestrator.ts --affected`), reporting which checks
+  ran, were reused or were deferred, with explicit full fallback on uncertainty and selected green
+  never equated with full green; `npm run check:full` / `check-orchestrator.ts --full` and
+  `DEV_ROVER_CHECK_MODE=full` preserve the complete command and rollback switch. Complete CI evidence
+  for the exact integration candidate is required before merge or protected publication; when it is
+  unavailable, incomplete or stale after a realignment, `check-integration.ts` runs the full local gate
+  instead. It is how a commit gets the tier it touches in seconds, which is what makes "every commit"
+  true for levels 1-3.
 - Documented full scripts and the orchestrator share a content-keyed green-result cache in a
   user-private uid-scoped (username-scoped on Windows) OS temp root per checkout (cache facets keyed by
   the content fingerprint of tracked and untracked non-ignored files plus facet/scope/flags; 0700
@@ -2142,6 +2149,10 @@ pyramid check passed
 ```
 
 No test, assertion, timeout, ceiling, budget threshold or production `src/` file changed.
+
+The affected local gate rollout (#134), its before/after baseline, complete-CI-evidence integration
+gate and branch/direct-push/realignment evidence are recorded in `docs/check-selection.md#rollout-134`
+and `docs/check-latency.md#affected-local-gate-rollout-134`.
 
 Baseline #129 recorded before changing test selection (clean `11bb76b` checkout, Node `v24.11.1`,
 12 logical CPUs, isolated slot budget 12 and isolated cache; full method, per-task wall/queue/critical

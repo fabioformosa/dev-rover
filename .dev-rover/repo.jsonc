@@ -12,13 +12,19 @@
 // parallel in one workspace. CI sets `DEV_ROVER_COVERAGE=1` and each shard writes its own
 // `coverage/lcov-<shard>.info` before CI merges them with the web coverage report.
 //
+// `--affected` runs the affected local gate: it reports which checks ran, were reused or were
+// deferred, and falls back to the complete check plan for shared, uncertain, unmapped or
+// missing-base changes. Roll back to the complete plan with `DEV_ROVER_CHECK_MODE=full` or
+// `npm run check:full`; before an integration or protected publication whose complete CI evidence
+// is unavailable, run the full gate (see docs/check-selection.md and docs/check-latency.md).
+//
 // The declared run does not match the derived ones (`npm run build`, `npm run typecheck`,
 // `npm run lint`, `npm test`), so the set is CUSTOM and not STALE: a subset of the derived set
 // stops the run before the worktree (src/engine/check-readiness.ts).
 {
   "$schema": "https://raw.githubusercontent.com/fabioformosa/dev-rover/main/schema/repo.schema.json",
   "checks": [
-    { "id": "checks", "run": "node scripts/check-orchestrator.ts", "timeout": "60m" }
+    { "id": "checks", "run": "node scripts/check-orchestrator.ts --affected", "timeout": "60m" }
   ],
   "worktree": {
     "run": "node .dev-rover/worktree-setup.mjs",

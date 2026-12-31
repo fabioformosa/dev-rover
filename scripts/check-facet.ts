@@ -87,9 +87,22 @@ function commandForStep(step: readonly string[], root: string): { command: strin
   return { command: program, args: rest }
 }
 
+/**
+ * Resolves a facet's fixed argv step to a concrete executable and arguments, using the same
+ * workspace-aware tool lookup as the runner. Exported so selected local gates run the identical
+ * lint and Vitest entry points as the documented full facets.
+ */
+export function resolveFacetStep(step: readonly string[], root: string): { command: string; args: string[] } {
+  return commandForStep(step, root)
+}
+
 function facetSteps(facet: ScriptFacet, args: readonly string[], options: RunFacetOptions): readonly (readonly string[])[] {
   const steps = (options.commands?.[facet] ?? FACET_STEPS[facet]).map((step) => [...step])
-  if (args.length > 0 && steps.length > 0) steps[steps.length - 1]!.push(...args)
+  if (args.length > 0 && steps.length > 0) {
+    // `npm run lint -- <files>` lints those files instead of the repository root target.
+    if (facet === "lint" && steps[steps.length - 1]!.at(-1) === ".") steps[steps.length - 1]!.pop()
+    steps[steps.length - 1]!.push(...args)
+  }
   return steps
 }
 

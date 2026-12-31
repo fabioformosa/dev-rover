@@ -5,16 +5,37 @@ import { fileURLToPath } from "node:url"
 import { runContainedCommand } from "../src/adapters/containment.ts"
 import { resolveExecutable } from "../src/adapters/exec.ts"
 import { CHECK_FACET, coverageRequested, readOutputTail, safeSnapshot, snapshotUnchanged, type Facet, type TreeSnapshot } from "./check-cache.ts"
+import { resolveFacetStep } from "./check-facet.ts"
 import { createTaskInputContext, lookupTaskFacet, recordTaskFacet, type TaskInputContext } from "./check-inputs.ts"
 import { acquireSlot, childSlotEnvironment, SLOT_TOKEN_ENV } from "./slot-pool.ts"
 import { acquireSuiteLock, activeRun, isLinkedWorktree, SUITE_TOKEN_ENV } from "./suite-lock.ts"
-import { planChangedChecksFromGit, type CheckSelectionPlan } from "./test-changed.ts"
+import { planChangedChecks, planChangedChecksFromGit, type CheckSelectionPlan, type FallbackKind } from "./test-changed.ts"
 import { SHARDS, type ShardName } from "./test-shards.ts"
+
+export type CheckScope = "full" | "selected" | "changed-files"
 
 export interface CheckDefinition {
   readonly id: string
   readonly run: string
   readonly timeoutMs?: number
+  /** How much of the facet this command covers; omitted or `full` means the complete facet. */
+  readonly scope?: CheckScope
+}
+
+export interface DeferredCheck {
+  readonly id: string
+  readonly reason: string
+}
+
+export interface LocalGatePlan {
+  readonly mode: "full" | "affected"
+  readonly scope: "complete" | "selected"
+  readonly reason: string
+  readonly fallback?: FallbackKind
+  readonly selection?: CheckSelectionPlan
+  readonly planningMs?: number
+  readonly checks: readonly CheckDefinition[]
+  readonly deferred: readonly DeferredCheck[]
 }
 
 export type CheckStatus = "passed" | "failed" | "timed-out"
@@ -38,6 +59,7 @@ export interface CheckResult {
   readonly recordedMs?: number
   readonly logFile: string
   readonly reused: boolean
+  readonly scope?: CheckScope
 }
 
 export interface CriticalPath {
@@ -55,6 +77,7 @@ export interface CheckRunSummary {
   readonly logDir: string
   readonly logsRemoved: boolean
   readonly failed: readonly string[]
+  readonly deferred: readonly DeferredCheck[]
 }
 
 export interface RunChecksOptions {
@@ -63,6 +86,7 @@ export interface RunChecksOptions {
   readonly env?: NodeJS.ProcessEnv
   readonly tempRoot?: string
   readonly write?: (line: string) => void
+  readonly deferred?: readonly DeferredCheck[]
 }
 
 /** The per-shard ceilings declared before the orchestrator (plugin keeps 45m headroom over chat.test.ts): never raise them to hide contention. */
@@ -97,6 +121,194 @@ export function defaultConcurrency(cpus: number = availableParallelism()): numbe
  */
 export function shardConcurrencyFor(cpus: number, concurrency: number): number {
   return Math.max(1, Math.min(Math.min(4, cpus), Math.floor(cpus / (Math.max(1, concurrency) + 1))))
+}
+
+function repositoryCheck(id: string): CheckDefinition {
+  const check = REPOSITORY_CHECKS.find((entry) => entry.id === id)
+  if (check === undefined) throw new Error(`unknown repository check "${id}"`)
+  return check
+}
+
+function shellQuote(value: string): string {
+  return `"${value.replaceAll('"', '\\"')}"`
+}
+
+function resolvedCommand(step: readonly string[], root: string): string {
+  const resolved = resolveFacetStep(step, root)
+  return [resolved.command, ...resolved.args].map(shellQuote).join(" ")
+}
+
+function completeCheck(id: string): CheckDefinition {
+  return { ...repositoryCheck(id), scope: "full" }
+}
+
+function selectedLintCheck(root: string, files: readonly string[]): CheckDefinition {
+  const canonical = repositoryCheck("lint")
+  return {
+    id: "lint",
+    run: resolvedCommand(["eslint", "--config", "tooling/sonar/eslint.config.js", ...files], root),
+    ...(canonical.timeoutMs !== undefined ? { timeoutMs: canonical.timeoutMs } : {}),
+    scope: "changed-files",
+  }
+}
+
+function selectedNodeCheck(root: string, files: readonly string[]): CheckDefinition {
+  return {
+    id: "test-node",
+    run: [process.execPath, "scripts/test-suite.ts", ...files].map(shellQuote).join(" "),
+    timeoutMs: 45 * 60_000,
+    scope: "selected",
+  }
+}
+
+function selectedWebCheck(root: string, files: readonly string[]): CheckDefinition {
+  const canonical = repositoryCheck("test-web")
+  return {
+    id: "test-web",
+    run: resolvedCommand(["vitest", "run", "--config", "vitest.web.config.ts", ...files], root),
+    ...(canonical.timeoutMs !== undefined ? { timeoutMs: canonical.timeoutMs } : {}),
+    scope: "selected",
+  }
+}
+
+/** Complete plan used as the documented full command and as the explicit rollback target. */
+export function buildFullGatePlan(reason = "complete check plan"): LocalGatePlan {
+  return { mode: "full", scope: "complete", reason, checks: [...REPOSITORY_CHECKS], deferred: [] }
+}
+
+function planTypecheck(plan: CheckSelectionPlan, checks: CheckDefinition[], deferred: DeferredCheck[]): void {
+  if (plan.checks.typecheck.mode === "full") checks.push(completeCheck("typecheck"))
+  else deferred.push({ id: "typecheck", reason: plan.checks.typecheck.reason })
+}
+
+function planLint(plan: CheckSelectionPlan, root: string, checks: CheckDefinition[], deferred: DeferredCheck[]): void {
+  if (plan.checks.lint.mode === "full") {
+    checks.push(completeCheck("lint"))
+    return
+  }
+  if (plan.checks.lint.mode === "changed-files" && plan.checks.lint.files.length > 0) {
+    checks.push(selectedLintCheck(root, plan.checks.lint.files))
+    deferred.push({
+      id: "lint",
+      reason: `full lint deferred; changed-files lint ran on ${plan.checks.lint.files.length} file(s)`,
+    })
+    return
+  }
+  deferred.push({ id: "lint", reason: plan.checks.lint.reason })
+}
+
+function planNodeTests(plan: CheckSelectionPlan, root: string, checks: CheckDefinition[], deferred: DeferredCheck[]): void {
+  const selected = plan.nodeMode === "selected" && plan.nodeTests.length > 0
+  const reason = selected
+    ? `selected Node tests ran on ${plan.nodeTests.length} file(s); full shard deferred`
+    : "no Node test selected"
+  if (selected) checks.push(selectedNodeCheck(root, plan.nodeTests))
+  for (const shard of Object.keys(SHARDS)) deferred.push({ id: `test-${shard}`, reason })
+}
+
+function planWebTests(plan: CheckSelectionPlan, root: string, checks: CheckDefinition[], deferred: DeferredCheck[]): void {
+  if (plan.webMode === "selected" && plan.webTests.length > 0) {
+    checks.push(selectedWebCheck(root, plan.webTests))
+    deferred.push({
+      id: "test-web",
+      reason: `full web suite deferred; selected web tests ran on ${plan.webTests.length} file(s)`,
+    })
+    return
+  }
+  if (plan.webMode === "full") checks.push(completeCheck("test-web"))
+  else deferred.push({ id: "test-web", reason: "no web test selected" })
+}
+
+function planE2e(plan: CheckSelectionPlan, checks: CheckDefinition[], deferred: DeferredCheck[]): void {
+  if (plan.checks.e2e.mode === "full") checks.push(completeCheck("test-e2e-web"))
+  else deferred.push({ id: "test-e2e-web", reason: plan.checks.e2e.reason })
+}
+
+function affectedPlanReason(plan: CheckSelectionPlan, checkCount: number): string {
+  if (plan.changed.length === 0) return "no changed files: no local check selected"
+  if (plan.docsOnly) return `${plan.changed.length} documentation-only file(s) changed: no local check selected`
+  return `affected plan selected ${checkCount} check(s) for ${plan.changed.length} changed file(s)`
+}
+
+/**
+ * Translates the affected selection into concrete local checks. Every complete-plan facet is either
+ * run in full, partially run in selected scope, or listed as explicitly deferred: selected green is
+ * never reported as full green. Shared/uncertain/unmapped/missing-base plans take the complete plan.
+ */
+export function buildAffectedGatePlan(plan: CheckSelectionPlan, root: string, planningMs = 0): LocalGatePlan {
+  if (plan.fallback !== undefined) {
+    const detail = plan.fallbackReason === undefined ? "" : `: ${plan.fallbackReason}`
+    return {
+      mode: "affected",
+      scope: "complete",
+      reason: `full fallback (${plan.fallback})${detail}`,
+      fallback: plan.fallback,
+      selection: plan,
+      planningMs,
+      checks: [...REPOSITORY_CHECKS],
+      deferred: [],
+    }
+  }
+  const checks: CheckDefinition[] = []
+  const deferred: DeferredCheck[] = []
+  planTypecheck(plan, checks, deferred)
+  planLint(plan, root, checks, deferred)
+  planNodeTests(plan, root, checks, deferred)
+  planWebTests(plan, root, checks, deferred)
+  planE2e(plan, checks, deferred)
+  return {
+    mode: "affected",
+    scope: "selected",
+    reason: affectedPlanReason(plan, checks.length),
+    selection: plan,
+    planningMs,
+    checks,
+    deferred,
+  }
+}
+
+/** Plans the affected local gate from Git, with the same change discovery as check:selection. */
+export function planAffectedLocalGate(root = process.cwd()): LocalGatePlan {
+  const outcome = planChangedChecksFromGit(root)
+  return buildAffectedGatePlan(outcome.plan, root, outcome.planningMs)
+}
+
+/** Plans the affected local gate from an explicit file list (used by the latency baseline). */
+export function planAffectedLocalGateForFiles(files: readonly string[], root = process.cwd()): LocalGatePlan {
+  return buildAffectedGatePlan(planChangedChecks(files, root), root)
+}
+
+export type GateMode = "full" | "affected"
+
+/**
+ * Resolves the local gate mode. The rollback switch `DEV_ROVER_CHECK_MODE=full` forces the complete
+ * plan even when the repository declares `--affected`; default stays the complete plan.
+ */
+export function resolveGateMode(requested: { affected?: boolean; full?: boolean }, env: NodeJS.ProcessEnv = process.env): GateMode {
+  const raw = env.DEV_ROVER_CHECK_MODE?.trim().toLowerCase()
+  if (raw !== undefined && raw !== "" && raw !== "full" && raw !== "affected") {
+    throw new Error(`unknown DEV_ROVER_CHECK_MODE "${env.DEV_ROVER_CHECK_MODE}": one of full, affected`)
+  }
+  if (requested.full === true || raw === "full") return "full"
+  if (requested.affected === true || raw === "affected") return "affected"
+  return "full"
+}
+
+export function formatLocalGate(plan: LocalGatePlan): string[] {
+  const lines: string[] = []
+  if (plan.mode === "full") lines.push(`local gate: complete check plan (${plan.reason})`)
+  else if (plan.scope === "complete") lines.push(`local gate: affected plan fell back to the complete check plan (${plan.reason})`)
+  else lines.push(`local gate: affected plan (${plan.reason})`)
+  if (plan.selection !== undefined && plan.planningMs !== undefined) {
+    lines.push(`local gate: planning ${plan.planningMs.toFixed(1)}ms; changed ${plan.selection.changed.length} file(s); fallback ${plan.fallback ?? "none"}`)
+  }
+  const selected = plan.checks.map((check) => check.scope !== undefined && check.scope !== "full" ? `${check.id} (${check.scope})` : check.id)
+  const selectedLabel = selected.length > 0 ? selected.join(", ") : "none"
+  const deferredLabel = plan.deferred.length > 0 ? plan.deferred.map((check) => `${check.id} (${check.reason})`).join(", ") : "none"
+  lines.push(`local gate: selected checks: ${selectedLabel}`)
+  lines.push(`local gate: deferred checks: ${deferredLabel}`)
+  if (plan.scope === "selected") lines.push("local gate: selected green is not full green; deferred checks are not proven")
+  return lines
 }
 
 export async function runChecks(checks: readonly CheckDefinition[], options: RunChecksOptions = {}): Promise<CheckRunSummary> {
@@ -136,7 +348,7 @@ export async function runChecks(checks: readonly CheckDefinition[], options: Run
   const failed = results.filter((result) => result.status !== "passed").map((result) => result.id)
   const ok = failed.length === 0
   if (ok) rmSync(logDir, { recursive: true, force: true })
-  return { ok, results, totalMs, criticalPath, logDir, logsRemoved: ok, failed }
+  return { ok, results, totalMs, criticalPath, logDir, logsRemoved: ok, failed, deferred: options.deferred ?? [] }
 }
 
 /**
@@ -234,6 +446,7 @@ function cachedCheckResult(check: CheckDefinition, context: CheckContext, cacheF
     recordedMs: hit.entry.durationMs,
     logFile: "",
     reused: true,
+    scope: check.scope ?? "full",
   }
   context.write(formatCheckLine(result))
   return result
@@ -339,6 +552,7 @@ async function runOne(check: CheckDefinition, context: CheckContext, queuedAt: n
     finishedAt,
     logFile,
     reused: false,
+    scope: check.scope ?? "full",
   }
   recordGreenFacet(result, cacheFacet, snapshotBefore, inputContext, context)
   context.write(formatCheckLine(result))
@@ -358,10 +572,18 @@ function checkDetail(result: CheckResult): string {
   return ""
 }
 
+function scopeLabel(result: CheckResult): string {
+  return result.scope !== undefined && result.scope !== "full" ? ` (${result.scope})` : ""
+}
+
+function ranSummary(result: CheckResult): string {
+  return `${result.id}${scopeLabel(result)}`
+}
+
 function reusedSummary(result: CheckResult): string {
   const recorded = ((result.recordedMs ?? result.durationMs) / 1000).toFixed(1)
   const wall = (result.wallMs / 1000).toFixed(1)
-  return `${result.id} (recorded ${recorded}s, wall ${wall}s)`
+  return `${result.id}${scopeLabel(result)} (recorded ${recorded}s, wall ${wall}s)`
 }
 
 function formatCheckLine(result: CheckResult): string {
@@ -392,10 +614,14 @@ export function formatSummary(summary: CheckRunSummary, includeHeader = true): s
     const queue = summary.criticalPath.queueMs > 0 ? `, queue ${(summary.criticalPath.queueMs / 1000).toFixed(1)}s` : ""
     lines.push(`critical path: ${summary.criticalPath.taskIds.join(" -> ")} (${(summary.criticalPath.totalMs / 1000).toFixed(1)}s${queue})`)
   }
+  const ran = summary.results.filter((result) => !result.reused)
   const reused = summary.results.filter((result) => result.reused)
-  if (reused.length > 0) {
-    lines.push(`reused: ${reused.map(reusedSummary).join(", ")}`)
-  }
+  const ranLabel = ran.length > 0 ? ran.map(ranSummary).join(", ") : "none"
+  const reusedLabel = reused.length > 0 ? reused.map(reusedSummary).join(", ") : "none"
+  const deferredLabel = summary.deferred.length > 0 ? summary.deferred.map((check) => `${check.id} (${check.reason})`).join(", ") : "none"
+  lines.push(`ran: ${ranLabel}`)
+  lines.push(`reused: ${reusedLabel}`)
+  lines.push(`deferred: ${deferredLabel}`)
   lines.push(summary.logsRemoved
     ? `check logs: removed on green (${summary.logDir})`
     : `check logs: kept for diagnosis at ${summary.logDir}`)
@@ -407,15 +633,19 @@ interface CliOptions {
   plan?: string
   report?: string
   force: boolean
+  affected: boolean
+  full: boolean
   shadowSelection: boolean
   shadowReport?: string
 }
 
 function parseCli(argv: readonly string[]): CliOptions {
-  const options: CliOptions = { force: false, shadowSelection: false }
+  const options: CliOptions = { force: false, affected: false, full: false, shadowSelection: false }
   for (let index = 0; index < argv.length; index++) {
     const argument = argv[index]!
     if (argument === "--force") options.force = true
+    else if (argument === "--affected") options.affected = true
+    else if (argument === "--full") options.full = true
     else if (argument === "--concurrency") options.concurrency = parseConcurrency(argv[++index])
     else if (argument.startsWith("--concurrency=")) options.concurrency = parseConcurrency(argument.slice("--concurrency=".length))
     else if (argument === "--plan") options.plan = argv[++index]
@@ -527,10 +757,63 @@ function reportShadow(root: string, checks: readonly CheckDefinition[], summary:
   })
 }
 
+function requestedGateMode(options: CliOptions): GateMode {
+  try {
+    return resolveGateMode(options, process.env)
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error))
+    process.exit(2)
+  }
+}
+
+function prepareGatePlan(options: CliOptions, root: string): LocalGatePlan {
+  const gateMode = requestedGateMode(options)
+  const shadowRequested = options.shadowSelection || options.shadowReport !== undefined
+  if (gateMode === "affected" && options.plan !== undefined) {
+    console.error("--affected cannot be combined with --plan: the affected plan selects the repository checks")
+    process.exit(2)
+  }
+  if (gateMode === "affected" && shadowRequested) {
+    console.error("--shadow-selection runs the complete plan and cannot be combined with --affected")
+    process.exit(2)
+  }
+  if (gateMode === "affected") return planAffectedLocalGate(root)
+  if (options.plan !== undefined) {
+    return { mode: "full", scope: "complete", reason: `complete plan from ${options.plan}`, checks: loadPlan(options.plan), deferred: [] }
+  }
+  return buildFullGatePlan()
+}
+
+function writeRunReport(reportPath: string, summary: CheckRunSummary, gatePlan: LocalGatePlan): void {
+  const report = {
+    ...summary,
+    localGate: {
+      mode: gatePlan.mode,
+      scope: gatePlan.scope,
+      reason: gatePlan.reason,
+      ...(gatePlan.fallback === undefined ? {} : { fallback: gatePlan.fallback }),
+      ...(gatePlan.planningMs === undefined ? {} : { planningMs: gatePlan.planningMs }),
+      ...(gatePlan.selection === undefined ? {} : { selection: gatePlan.selection }),
+      checks: gatePlan.checks,
+      deferred: gatePlan.deferred,
+    },
+  }
+  writeFileSync(path.resolve(reportPath), `${JSON.stringify(report, null, 2)}\n`, "utf8")
+}
+
+function affectedGreenMessage(scope: LocalGatePlan["scope"]): string {
+  if (scope === "selected") {
+    return "affected local gates: selected checks passed; selected green is not full green (run npm run check:full or verify complete CI evidence before integration)"
+  }
+  return "affected local gate: full fallback completed the complete check plan"
+}
+
 async function main(): Promise<void> {
   const options = parseCli(process.argv.slice(2))
   const root = process.cwd()
-  const checks = loadPlan(options.plan)
+  const gatePlan = prepareGatePlan(options, root)
+  const checks = gatePlan.checks
+  const shadowRequested = options.shadowSelection || options.shadowReport !== undefined
   const force = options.force || process.env.DEV_ROVER_TESTS_ALLOW_RUN === "1"
   const gitExecutable = resolveExecutable("git")
 
@@ -541,7 +824,10 @@ async function main(): Promise<void> {
   }
   try {
     if (!enforceRunGuards(root, force, gitExecutable)) return
-    const shadow = options.shadowSelection || options.shadowReport !== undefined ? planChangedChecksFromGit(root) : undefined
+    if (gatePlan.mode === "affected") {
+      for (const line of formatLocalGate(gatePlan)) console.log(line)
+    }
+    const shadow = shadowRequested ? planChangedChecksFromGit(root) : undefined
     if (shadow) {
       for (const line of formatShadowSelection(shadow.plan, shadow.planningMs, checks)) console.log(line)
     }
@@ -550,9 +836,11 @@ async function main(): Promise<void> {
       concurrency: options.concurrency,
       env: { ...process.env, [SUITE_TOKEN_ENV]: lock.token },
       write: (line) => console.log(line),
+      deferred: gatePlan.deferred,
     })
     console.log(formatSummary(summary, false))
-    if (options.report) writeFileSync(path.resolve(options.report), `${JSON.stringify(summary, null, 2)}\n`, "utf8")
+    if (gatePlan.mode === "affected" && summary.ok) console.log(affectedGreenMessage(gatePlan.scope))
+    if (options.report) writeRunReport(options.report, summary, gatePlan)
     if (shadow) reportShadow(root, checks, summary, shadow, options.shadowReport)
     process.exitCode = summary.ok ? 0 : 1
   } finally {

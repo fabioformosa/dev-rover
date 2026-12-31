@@ -703,6 +703,15 @@ a model turn.
   fallback with an explicit reason, and docs-only changes run nothing. `npm run check:selection` prints the
   typecheck/lint/Node/web/E2E plan and `check-orchestrator.ts --shadow-selection` records it alongside the
   unchanged complete check; see `docs/check-selection.md` for the decision record and Nx/workspaces trial.
+  The repository's declared check runs the affected local gate (`npm run check:affected`,
+  `check-orchestrator.ts --affected`): it reports which selected checks ran, which green results were
+  reused and which complete-plan checks were deferred, takes the complete plan on shared/uncertain/
+  unmapped/missing-base changes, and never labels selected green as full green. `npm run check:full`
+  (`--full`, the same complete `REPOSITORY_CHECKS` plan as `npm run check:parallel`) is the documented
+  full command and `DEV_ROVER_CHECK_MODE=full` is the rollback switch. Before merge or protected
+  publication `npm run check:integration -- --head <sha> --base <sha> --evidence <ci-evidence.json>`
+  accepts only complete CI evidence for the exact candidate and otherwise runs the full local gate;
+  branch, direct push and realignment paths are covered by `test/release/check-integration.test.ts`.
   `npm run check:baseline` measures cold, warm and contended check latency for representative web,
   engine, adapter, shared-types, docs and full-plan changes with a pinned revision, Node version, CPU
   count, slot budget and cache state, reporting per-task wall time, slot queue time, critical path and
