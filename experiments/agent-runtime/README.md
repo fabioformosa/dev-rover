@@ -8,7 +8,7 @@ package, the root checks, CI and the plugin do not use it. Delete the folder whe
 
 ```sh
 cd experiments/agent-runtime
-npm ci                                       # Claude Agent SDK and Codex SDK with native executables
+npm ci                                       # OpenCode about 1.1 GB, Claude Code 313 MiB on Windows, plus Codex
 npm test                                     # the harness against itself, offline
 npm run typecheck                            # needs `npm ci` in the repository root
 node src/cli.ts list
@@ -72,6 +72,7 @@ to the root one.
 - Produce the faults you can: an endpoint that never answers for `silence`, an empty home for `missing-auth`.
 - Put every credential in `secrets`. Evidence is also cleaned of common token shapes, home paths, and the
   user and host names, but **read `evidence.json` before you commit it**.
+- OpenCode has three drivers and its own probes: see [opencode/README.md](opencode/README.md).
 - `RESULTS-TEMPLATE.md` is the page to fill in by hand for a transport the harness cannot drive.
 
 ## Claude Code (#137)

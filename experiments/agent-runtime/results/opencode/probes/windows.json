@@ -1,0 +1,1080 @@
+{
+  "startup (embedded)": {
+    "title": "Start and stop of an idle host",
+    "observed": {
+      "firstStartMs": 9109,
+      "secondStartMs": 7429,
+      "stopMs": 2380,
+      "catalogReadyMs": 2124,
+      "catalogCompleteAtFirstRead": false
+    },
+    "ran": {
+      "at": "2026-12-31T15:01:09.133Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "inheritance (embedded)": {
+    "title": "Model and variant of a root, of a child and of a child created by a plugin",
+    "observed": {
+      "rootWithoutModel": "main#default",
+      "parent": "other#high",
+      "childByClient": "main#default",
+      "childByClientExplicit": "other#high",
+      "childByPlugin": "main#default"
+    },
+    "ran": {
+      "at": "2026-12-31T15:01:23.326Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "production-worker (embedded)": {
+    "title": "The production SessionWorker, unmodified: with the client as its context, and inside a plugin",
+    "observed": {
+      "dev": {
+        "report": {
+          "status": "DONE",
+          "summary": "nothing to change"
+        },
+        "notices": [
+          "started",
+          "finished"
+        ]
+      },
+      "inWorktree": true,
+      "inherited": "other#high",
+      "briefInContext": true,
+      "withoutReport": {
+        "report": "Still working on it.",
+        "notices": [
+          "started",
+          "nudged",
+          "nudged",
+          "finished"
+        ]
+      },
+      "aborted": {
+        "report": {
+          "status": "BLOCKED",
+          "summary": "the run was stopped",
+          "blocker": "stopped with /dev-rover stop"
+        },
+        "notices": [
+          "started",
+          "finished"
+        ],
+        "commandEnded": true,
+        "ms": 1595
+      },
+      "insidePlugin": {
+        "status": "DONE",
+        "summary": "nothing to change"
+      }
+    },
+    "ran": {
+      "at": "2026-12-31T15:01:44.316Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "discovery (embedded)": {
+    "title": "Global and project configuration, instructions and skills of a session",
+    "observed": {
+      "globalProvider": true,
+      "projectModelWins": true,
+      "personalSkill": true,
+      "projectSkill": true,
+      "projectInstructions": true,
+      "globalInstructions": true,
+      "tools": [
+        "edit",
+        "glob",
+        "grep",
+        "question",
+        "read",
+        "shell",
+        "skill",
+        "subagent",
+        "websearch",
+        "write",
+        "execute"
+      ]
+    },
+    "ran": {
+      "at": "2026-12-31T15:02:00.975Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "unattended-permission (embedded)": {
+    "title": "A rule that asks, with nobody to answer",
+    "observed": {
+      "client": {
+        "blockedWithoutAnswer": true,
+        "afterRejectionByClient": [
+          {
+            "tool": "shell",
+            "status": "error",
+            "error": "permission.rejected"
+          }
+        ],
+        "outcome": "succeeded"
+      },
+      "evaluateHook": {
+        "tools": [
+          {
+            "tool": "shell",
+            "status": "error",
+            "error": "permission.rejected"
+          }
+        ],
+        "denials": [
+          "shell"
+        ]
+      }
+    },
+    "ran": {
+      "at": "2026-12-31T15:02:45.106Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "shell-hooks (embedded)": {
+    "title": "Check replay and worktree preparation before a shell call, with the production classes",
+    "observed": {
+      "sessionWithoutGuard": {
+        "runs": 1,
+        "prepared": 0
+      },
+      "first": {
+        "runs": 2,
+        "prepared": 1
+      },
+      "second": {
+        "runs": 2,
+        "prepared": 1
+      },
+      "afterEdit": {
+        "runs": 3,
+        "prepared": 1
+      },
+      "replayAnswered": true,
+      "replays": [
+        "node tools/check.mjs"
+      ],
+      "failedPreparationBlocks": true,
+      "pluginSetups": 2,
+      "pluginRuntime": "Node 24.11.1"
+    },
+    "ran": {
+      "at": "2026-12-31T15:03:17.730Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "module-state (embedded)": {
+    "title": "A module-level singleton of a plugin, seen from the instances of two directories",
+    "observed": {
+      "localPath": {
+        "sameProcess": true,
+        "setupsSeenByFirst": 1,
+        "setupsSeenBySecond": 1
+      },
+      "insideNodeModules": {
+        "sameProcess": true,
+        "setupsSeenByFirst": 1,
+        "setupsSeenBySecond": 2
+      }
+    },
+    "ran": {
+      "at": "2026-12-31T15:03:53.587Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "recursion (embedded)": {
+    "title": "The user's dev-rover plugin inside a worker of the standalone runtime",
+    "observed": {
+      "loadedAfterMs": 43,
+      "commands": [
+        "dev-rover-comms",
+        "dev-rover",
+        "dev-rover-ui"
+      ],
+      "toolsOfAWorker": [
+        "dev_rover_capture",
+        "dev_rover_directions",
+        "dev_rover_docs",
+        "dev_rover_explore",
+        "dev_rover_hook_failure",
+        "dev_rover_plan",
+        "dev_rover_pr",
+        "dev_rover_replay",
+        "dev_rover_run"
+      ],
+      "toolsWithDenyRules": []
+    },
+    "ran": {
+      "at": "2026-12-31T15:04:12.933Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "recursion-excluded (embedded)": {
+    "title": "Keeping the user's dev-rover plugin out from the configuration of the runtime",
+    "observed": {
+      "loaded": false,
+      "toolsOfAWorker": []
+    },
+    "ran": {
+      "at": "2026-12-31T15:04:57.310Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "navigation (embedded)": {
+    "title": "Children of a session, in its directory and in another worktree",
+    "observed": {
+      "directChild": {
+        "parentLinked": true,
+        "at": "project"
+      },
+      "placedByPlugin": {
+        "parentLinked": true,
+        "at": "worktree"
+      },
+      "listedUnderParent": [
+        "direct",
+        "moved"
+      ],
+      "parentOf": true,
+      "modelRequestsOfParent": 1
+    },
+    "ran": {
+      "at": "2026-12-31T15:05:18.543Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "host-stop (embedded)": {
+    "title": "The host is stopped (on Windows the server is killed) in the middle of a turn, then started again",
+    "observed": {
+      "commandSurvives": false,
+      "outlived": [],
+      "busyAfterRestart": {
+        "outcome": "succeeded",
+        "active": false,
+        "tools": [
+          {
+            "tool": "shell",
+            "status": "error",
+            "error": "unknown"
+          }
+        ]
+      },
+      "modelCalledBeforeAnyRequest": [
+        "asking",
+        "busy",
+        "parent"
+      ],
+      "modelCalledAfterFirstUse": [
+        "asking",
+        "busy",
+        "parent"
+      ],
+      "permissionRequestsLeft": 0,
+      "childrenListed": 3,
+      "idleSessionRemembers": true,
+      "durableEventsReplayed": 12
+    },
+    "ran": {
+      "at": "2026-12-31T15:07:15.087Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "host-crash (embedded)": {
+    "title": "The host is killed in the middle of a turn, then started again",
+    "observed": {
+      "commandSurvives": true,
+      "busyAfterRestart": {
+        "outcome": "succeeded",
+        "active": false,
+        "tools": [
+          {
+            "tool": "shell",
+            "status": "error",
+            "error": "aborted"
+          }
+        ]
+      },
+      "modelCalledBeforeAnyRequest": [
+        "asking",
+        "busy",
+        "parent"
+      ],
+      "modelCalledAfterFirstUse": [
+        "asking",
+        "busy",
+        "parent"
+      ],
+      "permissionRequestsLeft": 0,
+      "childrenListed": 3,
+      "idleSessionRemembers": true,
+      "durableEventsReplayed": 12
+    },
+    "ran": {
+      "at": "2026-12-31T15:08:23.139Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "host-interrupt (embedded)": {
+    "title": "Every turn is interrupted and the host is stopped at once in the middle of a turn, then started again",
+    "observed": {
+      "commandSurvives": false,
+      "outlived": [],
+      "busyAfterRestart": {
+        "outcome": "interrupted",
+        "active": false,
+        "tools": [
+          {
+            "tool": "shell",
+            "status": "error",
+            "error": "tool.execution"
+          }
+        ]
+      },
+      "modelCalledBeforeAnyRequest": [
+        "parent"
+      ],
+      "modelCalledAfterFirstUse": [
+        "parent"
+      ],
+      "permissionRequestsLeft": 0,
+      "childrenListed": 3,
+      "idleSessionRemembers": true,
+      "durableEventsReplayed": 12
+    },
+    "ran": {
+      "at": "2026-12-31T15:09:29.839Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "host-settle (embedded)": {
+    "title": "Every turn is interrupted, awaited, and the host is stopped in the middle of a turn, then started again",
+    "observed": {
+      "commandSurvives": false,
+      "outlived": [],
+      "busyAfterRestart": {
+        "outcome": "interrupted",
+        "active": false,
+        "tools": [
+          {
+            "tool": "shell",
+            "status": "error",
+            "error": "tool.execution"
+          }
+        ]
+      },
+      "modelCalledBeforeAnyRequest": [],
+      "modelCalledAfterFirstUse": [],
+      "permissionRequestsLeft": 0,
+      "childrenListed": 3,
+      "idleSessionRemembers": true,
+      "durableEventsReplayed": 12
+    },
+    "ran": {
+      "at": "2026-12-31T15:10:47.776Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "second-host (embedded)": {
+    "title": "A host of the runtime next to the OpenCode the user is working with, on the same home",
+    "observed": {
+      "sharedDatabase": {
+        "userAuthenticated": true,
+        "userTurnTakenOverBySecondHost": true,
+        "userCommandStillRuns": true,
+        "userTurnStillActive": true,
+        "secondHostSeesUserSessions": true,
+        "secondHostHasCredential": true,
+        "secondHostAuthenticated": true,
+        "separateProcesses": true
+      },
+      "ownDatabase": {
+        "userAuthenticated": true,
+        "userTurnTakenOverBySecondHost": false,
+        "userCommandStillRuns": true,
+        "userTurnStillActive": true,
+        "secondHostSeesUserSessions": false,
+        "secondHostHasCredential": false,
+        "secondHostAuthenticated": "provider.auth",
+        "separateProcesses": true
+      }
+    },
+    "ran": {
+      "at": "2026-12-31T15:11:50.702Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "cleanup (embedded)": {
+    "title": "Processes and files left after the supported stop, with an MCP server connected",
+    "observed": {
+      "mcpAnswered": true,
+      "childrenWhileRunning": [
+        "conhost.exe",
+        "node.exe"
+      ],
+      "outlivedByMoreThan2s": [],
+      "registrationLeft": false,
+      "discoverable": false
+    },
+    "ran": {
+      "at": "2026-12-31T15:12:16.825Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "startup (server)": {
+    "title": "Start and stop of an idle host",
+    "observed": {
+      "firstStartMs": 446,
+      "secondStartMs": 3624,
+      "stopMs": 2212,
+      "catalogReadyMs": 2741,
+      "catalogCompleteAtFirstRead": false
+    },
+    "ran": {
+      "at": "2026-12-31T15:12:30.158Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "inheritance (server)": {
+    "title": "Model and variant of a root, of a child and of a child created by a plugin",
+    "observed": {
+      "rootWithoutModel": "main#default",
+      "parent": "other#high",
+      "childByClient": "main#default",
+      "childByClientExplicit": "other#high",
+      "childByPlugin": "main#default"
+    },
+    "ran": {
+      "at": "2026-12-31T15:12:37.276Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "production-worker (server)": {
+    "title": "The production SessionWorker, unmodified: with the client as its context, and inside a plugin",
+    "observed": {
+      "dev": {
+        "report": {
+          "status": "DONE",
+          "summary": "nothing to change"
+        },
+        "notices": [
+          "started",
+          "finished"
+        ]
+      },
+      "inWorktree": true,
+      "inherited": "other#high",
+      "briefInContext": true,
+      "withoutReport": {
+        "report": "Still working on it.",
+        "notices": [
+          "started",
+          "nudged",
+          "nudged",
+          "finished"
+        ]
+      },
+      "aborted": {
+        "report": {
+          "status": "BLOCKED",
+          "summary": "the run was stopped",
+          "blocker": "stopped with /dev-rover stop"
+        },
+        "notices": [
+          "started",
+          "finished"
+        ],
+        "commandEnded": true,
+        "ms": 1197
+      },
+      "insidePlugin": {
+        "status": "DONE",
+        "summary": "nothing to change"
+      }
+    },
+    "ran": {
+      "at": "2026-12-31T15:12:48.163Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "discovery (server)": {
+    "title": "Global and project configuration, instructions and skills of a session",
+    "observed": {
+      "globalProvider": true,
+      "projectModelWins": true,
+      "personalSkill": true,
+      "projectSkill": true,
+      "projectInstructions": true,
+      "globalInstructions": true,
+      "tools": [
+        "edit",
+        "glob",
+        "grep",
+        "question",
+        "read",
+        "shell",
+        "skill",
+        "subagent",
+        "websearch",
+        "write",
+        "execute"
+      ]
+    },
+    "ran": {
+      "at": "2026-12-31T15:13:00.196Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "unattended-permission (server)": {
+    "title": "A rule that asks, with nobody to answer",
+    "observed": {
+      "client": {
+        "blockedWithoutAnswer": true,
+        "afterRejectionByClient": [
+          {
+            "tool": "shell",
+            "status": "error",
+            "error": "permission.rejected"
+          }
+        ],
+        "outcome": "succeeded"
+      },
+      "evaluateHook": {
+        "tools": [
+          {
+            "tool": "shell",
+            "status": "error",
+            "error": "permission.rejected"
+          }
+        ],
+        "denials": [
+          "shell"
+        ]
+      }
+    },
+    "ran": {
+      "at": "2026-12-31T15:13:26.100Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "shell-hooks (server)": {
+    "title": "Check replay and worktree preparation before a shell call, with the production classes",
+    "observed": {
+      "sessionWithoutGuard": {
+        "runs": 1,
+        "prepared": 0
+      },
+      "first": {
+        "runs": 2,
+        "prepared": 1
+      },
+      "second": {
+        "runs": 2,
+        "prepared": 1
+      },
+      "afterEdit": {
+        "runs": 3,
+        "prepared": 1
+      },
+      "replayAnswered": true,
+      "replays": [
+        "node tools/check.mjs"
+      ],
+      "failedPreparationBlocks": true,
+      "pluginSetups": 2,
+      "pluginRuntime": "Bun 1.4.4"
+    },
+    "ran": {
+      "at": "2026-12-31T15:13:53.019Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "module-state (server)": {
+    "title": "A module-level singleton of a plugin, seen from the instances of two directories",
+    "observed": {
+      "localPath": {
+        "sameProcess": true,
+        "setupsSeenByFirst": 1,
+        "setupsSeenBySecond": 1
+      },
+      "insideNodeModules": {
+        "sameProcess": true,
+        "setupsSeenByFirst": 1,
+        "setupsSeenBySecond": 2
+      }
+    },
+    "leftovers": [
+      "the fixture could not be removed: EPERM"
+    ],
+    "ran": {
+      "at": "2026-12-31T15:14:13.126Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "recursion (server)": {
+    "title": "The user's dev-rover plugin inside a worker of the standalone runtime",
+    "observed": {
+      "loadedAfterMs": 8,
+      "commands": [
+        "dev-rover-comms",
+        "dev-rover",
+        "dev-rover-ui"
+      ],
+      "toolsOfAWorker": [
+        "dev_rover_capture",
+        "dev_rover_directions",
+        "dev_rover_docs",
+        "dev_rover_explore",
+        "dev_rover_hook_failure",
+        "dev_rover_plan",
+        "dev_rover_pr",
+        "dev_rover_replay",
+        "dev_rover_run"
+      ],
+      "toolsWithDenyRules": []
+    },
+    "ran": {
+      "at": "2026-12-31T15:14:25.966Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "recursion-excluded (server)": {
+    "title": "Keeping the user's dev-rover plugin out from the configuration of the runtime",
+    "observed": {
+      "loaded": false,
+      "toolsOfAWorker": []
+    },
+    "ran": {
+      "at": "2026-12-31T15:14:52.751Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "navigation (server)": {
+    "title": "Children of a session, in its directory and in another worktree",
+    "observed": {
+      "directChild": {
+        "parentLinked": true,
+        "at": "project"
+      },
+      "placedByPlugin": {
+        "parentLinked": true,
+        "at": "worktree"
+      },
+      "listedUnderParent": [
+        "direct",
+        "moved"
+      ],
+      "parentOf": true,
+      "modelRequestsOfParent": 1
+    },
+    "ran": {
+      "at": "2026-12-31T15:15:04.859Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "client-exit (server)": {
+    "title": "The client goes away in the middle of a turn and another one connects",
+    "observed": {
+      "firstClientExit": 0,
+      "runningAfterItsExit": true,
+      "finishedForTheSecond": true
+    },
+    "ran": {
+      "at": "2026-12-31T15:15:16.233Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "attach (server)": {
+    "title": "The client attached to a service that was already running for the user, with the dev-rover plugin of this repository in it",
+    "observed": {
+      "sameProcess": true,
+      "report": {
+        "status": "DONE",
+        "summary": "nothing to change"
+      },
+      "inherited": "other#high",
+      "devRoverToolsOfTheWorker": [
+        "dev_rover_capture",
+        "dev_rover_directions",
+        "dev_rover_docs",
+        "dev_rover_explore",
+        "dev_rover_hook_failure",
+        "dev_rover_plan",
+        "dev_rover_pr",
+        "dev_rover_replay",
+        "dev_rover_run"
+      ],
+      "askOfAWorkerDenied": [
+        {
+          "tool": "shell",
+          "status": "error",
+          "error": "permission.rejected"
+        }
+      ],
+      "reviewerMayNotRun": [
+        {
+          "tool": "shell",
+          "status": "error",
+          "error": "permission.rejected"
+        }
+      ],
+      "reviewerMayReadGit": [
+        {
+          "tool": "shell",
+          "status": "completed"
+        }
+      ],
+      "userRequestStillWaits": 1,
+      "checkRunsForTwoCalls": 1,
+      "secondCallReplayed": true,
+      "preparations": 1
+    },
+    "ran": {
+      "at": "2026-12-31T15:15:34.994Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "host-stop (server)": {
+    "title": "The host is stopped (on Windows the server is killed) in the middle of a turn, then started again",
+    "observed": {
+      "commandSurvives": false,
+      "outlived": [],
+      "busyAfterRestart": {
+        "outcome": "succeeded",
+        "active": false,
+        "tools": [
+          {
+            "tool": "shell",
+            "status": "error",
+            "error": "aborted"
+          }
+        ]
+      },
+      "modelCalledBeforeAnyRequest": [
+        "asking",
+        "busy",
+        "parent"
+      ],
+      "modelCalledAfterFirstUse": [
+        "asking",
+        "busy",
+        "parent"
+      ],
+      "permissionRequestsLeft": 0,
+      "childrenListed": 3,
+      "idleSessionRemembers": true,
+      "durableEventsReplayed": 0
+    },
+    "ran": {
+      "at": "2026-12-31T15:16:03.247Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "host-crash (server)": {
+    "title": "The host is killed in the middle of a turn, then started again",
+    "observed": {
+      "commandSurvives": false,
+      "busyAfterRestart": {
+        "outcome": "succeeded",
+        "active": false,
+        "tools": [
+          {
+            "tool": "shell",
+            "status": "error",
+            "error": "aborted"
+          }
+        ]
+      },
+      "modelCalledBeforeAnyRequest": [
+        "asking",
+        "busy",
+        "parent"
+      ],
+      "modelCalledAfterFirstUse": [
+        "asking",
+        "busy",
+        "parent"
+      ],
+      "permissionRequestsLeft": 0,
+      "childrenListed": 3,
+      "idleSessionRemembers": true,
+      "durableEventsReplayed": 0
+    },
+    "ran": {
+      "at": "2026-12-31T15:16:39.607Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "host-interrupt (server)": {
+    "title": "Every turn is interrupted and the host is stopped at once in the middle of a turn, then started again",
+    "observed": {
+      "commandSurvives": false,
+      "outlived": [],
+      "busyAfterRestart": {
+        "outcome": "interrupted",
+        "active": false,
+        "tools": [
+          {
+            "tool": "shell",
+            "status": "error",
+            "error": "tool.execution"
+          }
+        ]
+      },
+      "modelCalledBeforeAnyRequest": [
+        "parent"
+      ],
+      "modelCalledAfterFirstUse": [
+        "parent"
+      ],
+      "permissionRequestsLeft": 0,
+      "childrenListed": 3,
+      "idleSessionRemembers": true,
+      "durableEventsReplayed": 0
+    },
+    "ran": {
+      "at": "2026-12-31T15:17:08.553Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "host-settle (server)": {
+    "title": "Every turn is interrupted, awaited, and the host is stopped in the middle of a turn, then started again",
+    "observed": {
+      "commandSurvives": false,
+      "outlived": [],
+      "busyAfterRestart": {
+        "outcome": "interrupted",
+        "active": false,
+        "tools": [
+          {
+            "tool": "shell",
+            "status": "error",
+            "error": "tool.execution"
+          }
+        ]
+      },
+      "modelCalledBeforeAnyRequest": [],
+      "modelCalledAfterFirstUse": [],
+      "permissionRequestsLeft": 0,
+      "childrenListed": 3,
+      "idleSessionRemembers": true,
+      "durableEventsReplayed": 0
+    },
+    "ran": {
+      "at": "2026-12-31T15:17:49.992Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "second-host (server)": {
+    "title": "A host of the runtime next to the OpenCode the user is working with, on the same home",
+    "observed": {
+      "sharedDatabase": {
+        "userAuthenticated": true,
+        "userTurnTakenOverBySecondHost": true,
+        "userCommandStillRuns": true,
+        "userTurnStillActive": true,
+        "secondHostSeesUserSessions": true,
+        "secondHostHasCredential": true,
+        "secondHostAuthenticated": true,
+        "separateProcesses": true
+      },
+      "ownDatabase": {
+        "userAuthenticated": true,
+        "userTurnTakenOverBySecondHost": false,
+        "userCommandStillRuns": true,
+        "userTurnStillActive": true,
+        "secondHostSeesUserSessions": false,
+        "secondHostHasCredential": false,
+        "secondHostAuthenticated": "provider.auth",
+        "separateProcesses": true
+      }
+    },
+    "ran": {
+      "at": "2026-12-31T15:18:28.742Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "cleanup (server)": {
+    "title": "Processes and files left after the supported stop, with an MCP server connected",
+    "observed": {
+      "mcpAnswered": true,
+      "childrenWhileRunning": [
+        "conhost.exe",
+        "node.exe",
+        "opencode-pty.exe"
+      ],
+      "outlivedByMoreThan2s": [],
+      "registrationLeft": false,
+      "discoverable": false
+    },
+    "ran": {
+      "at": "2026-12-31T15:18:37.163Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  },
+  "service-discovery (server)": {
+    "title": "Two clients that start the service together, a stale registration and a version that does not match",
+    "observed": {
+      "staleRegistrationIgnored": true,
+      "simultaneousStartsShareOneProcess": true,
+      "laterStartReuses": true,
+      "otherVersionDiscovered": false,
+      "ensureWithOtherVersion": {
+        "announced": [
+          {
+            "reason": "version-mismatch",
+            "previous": "2.7.0"
+          }
+        ],
+        "runningServiceStopped": true
+      }
+    },
+    "ran": {
+      "at": "2026-12-31T15:18:58.248Z",
+      "commit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+      "clean": true,
+      "os": "win32 10.0.26200",
+      "node": "v24.11.1",
+      "opencode": "2.7.0"
+    }
+  }
+}
