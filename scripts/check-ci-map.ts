@@ -229,7 +229,7 @@ export function buildGateMap(workflows: readonly WorkflowFile[], packageScripts:
     { facet: "test-budget", local: "npm run test:budget", ...budgetGate, requirement: "optional" },
     {
       facet: "changed-selection",
-      local: "npm run test:changed / check:changed",
+      local: "npm run check:affected / check:full",
       ci: "local selector only; CI always runs the complete suite",
       status: "local-only",
       requirement: "optional",

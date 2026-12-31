@@ -17,7 +17,10 @@ npm run build         # dist/, the plugin and TUI bundle OpenCode loads
 npm run test:unit     # quick feedback: levels 1-3, seconds
 npm run test:changed  # while editing an adapter, web, tooling or the plugin: only the tests that cover the diff
 npm run check         # typecheck and full test suite
+npm run check:affected # affected local gate: selected checks, explicit deferred checks, full fallback on uncertainty
+npm run check:full    # complete repository check plan (also the rollback target and pre-publication full gate)
 npm run check:parallel # every repository check with bounded parallelism and per-check timing
+npm run check:integration -- --head <sha> --base <sha> --evidence ci-evidence.json # complete CI evidence or full local gate
 npm run test:timings  # optional: refresh scripts/test-shard-timings.ts from saved TAP/NDJSON durations
 npm run check:baseline # pinned cold/warm/contended check latency baseline (docs/check-latency.md)
 npm run check:ci-map   # classify facets required/optional; fail on a missing required integration gate
@@ -80,6 +83,19 @@ prints the full plan for typecheck, lint, Node/web/E2E checks (`--json`, `--file
 `node scripts/check-orchestrator.ts --shadow-selection` records the plan alongside the unchanged complete
 check without authorising a merge. The decision record and trial evidence are in `docs/check-selection.md`.
 
+The repository's declared check runs the affected local gate (`node scripts/check-orchestrator.ts --affected`).
+It prints the affected plan and reports exactly which checks ran, which green results were reused and which
+complete-plan checks were deferred; shared, uncertain, unmapped and missing-base changes take the complete
+plan with an explicit fallback reason. Selected green is never full green: a selected result says deferred
+checks were not proven. The documented full command remains `npm run check:parallel` / `npm run check:full`
+(`node scripts/check-orchestrator.ts --full`); the rollback switch `DEV_ROVER_CHECK_MODE=full` forces that
+complete plan even when `--affected` is configured. Before merging or protected publication, verify complete
+CI evidence for the exact candidate head and base with
+`npm run check:integration -- --head <sha> --base <sha> --evidence <ci-evidence.json>`; when that evidence is
+unavailable, incomplete or stale (for example after a branch head change or a realignment that moves the base),
+the command runs the full local gate instead and never accepts selected or shadow output as integration proof.
+Tests exercise the branch, direct push and realignment paths in `test/release/check-integration.test.ts`.
+
 CI (`.github/workflows/ci.yml`) runs the required integration jobs — typecheck, lint, the three test
 shards, web tests and the Playwright E2E job (which installs Chromium with
 `npx playwright install --with-deps chromium` before `npm run test:e2e:web`) — in parallel with consistent
@@ -93,10 +109,11 @@ coverage artifact names. `node scripts/check-ci-evidence.ts verify --evidence ci
 <head-sha> --base <base-sha>` rejects incomplete evidence and stale evidence after a head or base change.
 Packaging/build remain optional release-only facets and `test-budget`/`test:changed` optional local gates;
 `scripts/check-ci-map.ts` marks each facet required or optional explicitly. Before a direct target push
-when branch CI is unavailable, the repository's declared check `node scripts/check-orchestrator.ts` (same
-as `npm run check:parallel`) runs the complete local plan covering all required facets including E2E; a red
-check stops the push and a head or base change invalidates a previous green run (see
-`docs/check-latency.md#complete-integration-coverage-133`). SonarQube depends on `check` as before.
+when branch CI is unavailable, run the documented full local gate `npm run check:full` (`node scripts/check-orchestrator.ts --full`,
+the same complete `REPOSITORY_CHECKS` plan as `npm run check:parallel`), not the affected plan; it covers all
+required facets including E2E. A red check stops the push and a head or base change invalidates a previous
+green run (see `docs/check-latency.md#complete-integration-coverage-133`); the same full gate is the fallback
+when `check:integration` has no complete CI evidence for the candidate. SonarQube depends on `check` as before.
 
 The Desktop contribution is the zero-build Psychoscript plugin folder `gui/`: `gui/plugin.toml`
 (contract 1.22, `server-rpc` capability, version kept in sync with `package.json`) and the CommonJS

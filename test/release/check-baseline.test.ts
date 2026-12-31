@@ -20,25 +20,26 @@ function scenario(id: string) {
   return found
 }
 
-test("baseline scenarios resolve to the concrete checks check:changed would run", () => {
+test("baseline scenarios resolve to the concrete checks the affected local gate would run", () => {
   const web = buildScenarioChecks(scenario("web"), ROOT)
-  assert.deepEqual(web.map((check) => check.id), ["typecheck", "test-web"])
-  assert.match(web[1]!.run, /web\/src\/api\.test\.ts/)
+  assert.deepEqual(web.map((check) => check.id), ["typecheck", "lint", "test-web", "test-e2e-web"])
+  assert.equal(web.find((check) => check.id === "lint")?.scope, "changed-files")
+  assert.equal(web.find((check) => check.id === "test-web")?.scope, "selected")
+  assert.match(web.find((check) => check.id === "test-web")!.run, /web\/src\/api\.test\.ts/)
 
   const engine = buildScenarioChecks(scenario("engine"), ROOT)
-  assert.deepEqual(engine.map((check) => check.id), ["typecheck", "test-node"])
-  assert.match(engine[1]!.run, /test\/engine\/verdict\.test\.ts/)
+  assert.deepEqual(engine.map((check) => check.id), ["typecheck", "lint", "test-node", "test-e2e-web"])
+  assert.match(engine.find((check) => check.id === "test-node")!.run, /test\/engine\/verdict\.test\.ts/)
 
   const adapter = buildScenarioChecks(scenario("adapter"), ROOT)
-  assert.deepEqual(adapter.map((check) => check.id), ["typecheck", "test-node"])
-  assert.match(adapter[1]!.run, /test\/adapters\/local-md\.test\.ts/)
+  assert.deepEqual(adapter.map((check) => check.id), ["typecheck", "lint", "test-node", "test-e2e-web"])
+  assert.match(adapter.find((check) => check.id === "test-node")!.run, /test\/adapters\/local-md\.test\.ts/)
 
   const shared = buildScenarioChecks(scenario("shared-types"), ROOT)
-  assert.deepEqual(shared.map((check) => check.id), ["typecheck", "test-node"])
-  assert.match(shared[1]!.run, /test\/\*\*\/\*\.test\.ts/)
+  assert.deepEqual(shared.map((check) => check.id), REPOSITORY_CHECKS.map((check) => check.id))
 
   const docs = buildScenarioChecks(scenario("docs"), ROOT)
-  assert.deepEqual(docs.map((check) => check.id), ["typecheck"])
+  assert.deepEqual(docs, [])
 
   const full = buildScenarioChecks(scenario("full"), ROOT)
   assert.deepEqual(full.map((check) => check.id), REPOSITORY_CHECKS.map((check) => check.id))

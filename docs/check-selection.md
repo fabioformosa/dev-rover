@@ -179,11 +179,50 @@ suite/slot tokens do not change it.
   entry validation and component-keyed storage; `test/ui/check-facet.test.ts` proves the documented
   script and orchestrator still reuse each other's green results.
 
-## Follow-up for #134
+## Rollout (#134)
 
-- **#134 (rollout):** keep the complete plan as the authority; the shadow report and full-plan
-  fallback are the rollback path. The ordinary-change target under three minutes is plausible with
-  typecheck full, lint on changed files, selected Node/web tests and full E2E (`1213.6 s` cold full
-  baseline in #129), now that #132 binds reuse to verified inputs; #133 closes CI parity (see
-  `docs/check-latency.md#complete-integration-coverage-133`). Do not equate
-  selected green with full green; keep reporting deferred/full-fallback checks explicitly.
+The repository switched its declared local check to the affected plan only after the selector trial
+(#131), verified-input reuse (#132) and CI parity (#133) were in place. The switch is repository
+verification configuration only, independent of standalone delivery.
+
+### What runs and how it reports
+
+- `.dev-rover/repo.jsonc` declares `node scripts/check-orchestrator.ts --affected` (also
+  `npm run check:affected`). On the current diff it prints the selection reason and planning time,
+  then reports three explicit groups: the checks that **ran** (with `full`, `changed-files` or
+  `selected` scope), the green results **reused** from the verified-input cache, and the
+  complete-plan checks **deferred**. A selected green result prints that selected green is not full
+  green; deferred checks are not reported as passed.
+- The complete plan stays authoritative on uncertainty: a `shared`, `uncertain` (`gui/plugin.toml`),
+  `unmapped` or `missing-base` selection runs every `REPOSITORY_CHECKS` facet (typecheck, lint, the
+  three Node shards, web and E2E) and reports `deferred: none`.
+- **Documented full command and rollback switch:** `npm run check:parallel` and
+  `npm run check:full` (`node scripts/check-orchestrator.ts --full`) run the complete plan unchanged.
+  `DEV_ROVER_CHECK_MODE=full` forces the complete plan even when the repository declares `--affected`
+  (a `--full` flag does the same); removing the flag or setting the switch back restores the affected
+  gate. Both paths use the same suite lock, machine-wide slots, process containment, timeouts and
+  green-result cache.
+- `node scripts/check-orchestrator.ts --report <file>` adds the `localGate` metadata (`mode`, `scope`,
+  `reason`, `fallback`, `planningMs`, `selection`, planned checks) to the per-check timing summary
+  and `summary.deferred`.
+
+### Complete proof before integration
+
+- `npm run check:integration -- --head <sha> --base <sha> --evidence <ci-evidence.json>` accepts a
+  candidate only with complete CI evidence (`typecheck`, `lint`, `test`, `web`, `e2e` jobs and all
+  coverage artifacts) verified against that exact head and base by `scripts/check-ci-evidence.ts`.
+- When the evidence is missing, incomplete or stale, the command falls back to the full local gate
+  (`check-orchestrator.ts --full`, complete `REPOSITORY_CHECKS` plan), never to an affected or shadow
+  selection. A branch head change or a realignment that moves the base rejects the old evidence and
+  reruns the full gate for the new candidate.
+- `test/release/check-integration.test.ts` exercises the branch path (valid complete CI evidence
+  accepted without a local run), the direct push path (no branch CI evidence, affected mode still
+  forces the complete local plan, including a deliberate failing gate) and the realignment path
+  (stale head/base evidence rejected and full gate rerun).
+
+### Baseline before and after
+
+See `docs/check-latency.md#affected-local-gate-rollout-134` for the re-run baseline scenarios,
+before/after latency and miss investigation. The ordinary-change target is under three minutes with
+typecheck full, lint on changed files, selected Node/web tests and E2E rules; it is evaluated with
+data, not used to drop coverage.

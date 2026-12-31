@@ -270,12 +270,33 @@ mismatch. Evidence only describes the exact head and base it names.
 
 ### Direct target push when branch CI is unavailable
 
-When branch CI cannot be awaited, a direct target push still runs the repository's declared check from
-`.dev-rover/repo.jsonc`: `node scripts/check-orchestrator.ts` (the same command as
-`npm run check:parallel`). It runs the complete local plan `REPOSITORY_CHECKS` — typecheck, lint, the
-three Node shards, `test:web` and `test:e2e:web` (Playwright with its isolated build) — and does not
-reduce it to selection or shadow output. A red check stops the push or enters the bounded check-fixer
-loop; a green check is the local fallback proof for that exact head and base and is invalidated by any
-head or base change, which reruns the full plan. `test/release/check-ci-evidence.test.ts` covers a
-deliberate failing scenario (skipped/failed required job, stale base) and a successful candidate, and
-also proves the full local plan covers every required local facet.
+When branch CI cannot be awaited, a direct target push still needs the complete local plan
+`REPOSITORY_CHECKS` — typecheck, lint, the three Node shards, `test:web` and `test:e2e:web` (Playwright
+with its isolated build). After #134 the repository's declared check runs the affected gate
+(`node scripts/check-orchestrator.ts --affected`), so the pre-push / protected-publication fallback is the
+documented full command `npm run check:full` (`node scripts/check-orchestrator.ts --full`, the same
+complete plan as `npm run check:parallel`), or `npm run check:integration` when complete CI evidence is
+available. The full gate does not reduce the plan to selection or shadow output. A red check stops the
+push or enters the bounded check-fixer loop; a green check is the local fallback proof for that exact head
+and base and is invalidated by any head or base change, which reruns the full plan.
+`test/release/check-ci-evidence.test.ts` covers a deliberate failing scenario (skipped/failed required job,
+stale base) and a successful candidate; `test/release/check-integration.test.ts` covers the branch, direct
+push and realignment paths, and also proves the full local plan covers every required local facet.
+
+## Affected local gate rollout (#134)
+
+After #131–#133 the repository's declared check switched from the complete orchestrator to the affected
+local gate (`node scripts/check-orchestrator.ts --affected`, `npm run check:affected`). It reports exactly
+which checks ran (`full`, `changed-files` or `selected` scope), which green results were reused and which
+complete-plan checks were deferred; selected green is not full green. Shared, uncertain, unmapped and
+missing-base changes take the complete plan automatically. The documented full command remains
+`npm run check:full` / `npm run check:parallel` (`node scripts/check-orchestrator.ts --full`), and
+`DEV_ROVER_CHECK_MODE=full` is the rollback switch that forces the complete plan even when the repo
+declares `--affected`. Before merge or protected publication `npm run check:integration -- --head <sha>
+--base <sha> --evidence <ci-evidence.json>` verifies complete CI evidence for the exact candidate and
+otherwise runs the full local gate; branch, direct push and realignment paths are exercised by
+`test/release/check-integration.test.ts`. The scenario checks below were re-run with the affected gate
+plan (typecheck full, lint on changed files, selected Node/web tests and the E2E rule) and compared with
+the #129 baseline.
+
+TBD_AFTER_BASELINE
