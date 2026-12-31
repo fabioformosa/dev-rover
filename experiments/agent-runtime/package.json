@@ -1,0 +1,15 @@
+{
+  "name": "dev-rover-agent-runtime-experiment",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Disposable harness that compares coding agent sessions on the same scenarios (issue #135).",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "harness": "node src/cli.ts",
+    "test": "node --test --no-warnings \"test/*.test.ts\"",
+    "typecheck": "node ../../node_modules/typescript/bin/tsc -p tsconfig.json"
+  }
+}
