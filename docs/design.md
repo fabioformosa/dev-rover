@@ -2134,6 +2134,20 @@ pyramid check passed
 
 No test, assertion, timeout, ceiling, budget threshold or production `src/` file changed.
 
+Baseline #129 recorded before changing test selection (clean `11bb76b` checkout, Node `v24.11.1`,
+12 logical CPUs, isolated slot budget 12 and isolated cache; full method, per-task wall/queue/critical
+path/reused tables and the CI gate map in `docs/check-latency.md`): `check:changed` cold / warm /
+contended totals were web 12.4s / 7.36s / 16.5s, engine 8.57s / 2.37s / 10.0s, adapter 7.11s / 1.45s /
+10.2s, docs 10.9s / 0.589s / 11.1s, while the shared-types full-suite fallback was 984.8s / 2.01s /
+1124.8s (the contended run failed with exit 1 under 3 CPU workers and 2 tests failed). Warm reuse covered
+only canonical facets (`typecheck`, `test-node`), not targeted `test:changed` tests; contended queue
+waits were 0.6–1.6s. The full `check:parallel` plan passed all checks cold in 1213.6s
+(typecheck -> test-rest critical path) and reused all facets in 4.89s warm. `node scripts/check-orchestrator.ts
+--report <file>` exports per-task wall, queue, critical path and reused timing; `npm run check:baseline`
+and `npm run check:ci-map` reproduce the baseline and the facet-to-CI map. The map flagged
+`test:e2e-web` (Playwright) missing from CI, packaging/build only on release tags, `test-budget` absent
+from CI and changed-selection local-only.
+
 Every fixture creates its temporary directories through `test/support/temp.ts`: a hook on process exit
 removes them and the suite reaps what a hard kill left behind, so a run leaves nothing in `%TEMP%`.
 The full check logs the product writes there (`%TEMP%\dev-rover\logs`, one folder per branch) carry no

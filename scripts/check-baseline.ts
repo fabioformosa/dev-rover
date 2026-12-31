@@ -229,14 +229,14 @@ async function runContended(
   context: RunContext,
   tempRoot: string,
 ): Promise<CheckRunSummary> {
-  const burners = startBurners(options.contentionCpus)
   const held: AcquiredSlot[] = []
+  let burners: ChildProcess[] = []
+  let timer: NodeJS.Timeout | undefined
   const previousMaxListeners = process.getMaxListeners()
   process.setMaxListeners(Math.max(previousMaxListeners, options.contentionSlots + 5))
   const release = (): void => {
     for (const slot of held.splice(0)) slot.release()
   }
-  const timer = setTimeout(release, options.contentionHoldMs)
   try {
     const slotEnv = { ...env }
     delete slotEnv.DEV_ROVER_SLOT_TOKEN
@@ -248,6 +248,8 @@ async function runContended(
       }
       held.push(attempt)
     }
+    timer = setTimeout(release, options.contentionHoldMs)
+    burners = startBurners(options.contentionCpus)
     return await runChecks(checks, {
       root: context.root,
       env,
@@ -256,7 +258,7 @@ async function runContended(
       write: (line) => context.log(line),
     })
   } finally {
-    clearTimeout(timer)
+    if (timer !== undefined) clearTimeout(timer)
     release()
     stopBurners(burners)
     await wait(50)
@@ -552,6 +554,7 @@ function activeRunProblem(root: string): string | undefined {
 
 async function runScenarios(options: CliOptions, runOptions: RunOptions, context: RunContext, baseTemp: string): Promise<{ runs: BaselineRun[]; allOk: boolean }> {
   const runs: BaselineRun[] = []
+  let allOk = true
   for (const scenario of options.scenarios) {
     const scenarioTemp = mkdtempSync(path.join(baseTemp, `${scenario.id}-`))
     const scenarioCache = path.join(scenarioTemp, "cache")
@@ -560,10 +563,10 @@ async function runScenarios(options: CliOptions, runOptions: RunOptions, context
       const cacheDir = mode === "contended" ? path.join(tempRoot, "cache") : scenarioCache
       const run = await measureRun(scenario, mode, cacheDir, runOptions, context, tempRoot)
       runs.push(run)
-      if (!run.ok) return { runs, allOk: false }
+      if (!run.ok) allOk = false
     }
   }
-  return { runs, allOk: true }
+  return { runs, allOk }
 }
 
 function buildReport(git: ReturnType<typeof gitInfo>, cpus: number, options: CliOptions, runs: readonly BaselineRun[]): BaselineReport {
